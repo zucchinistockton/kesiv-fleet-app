@@ -121,7 +121,8 @@ def console(app: FastAPI, root: Path) -> None:
 def wrap(api: FastAPI, s: Settings) -> ASGIApp:
     """Middlewares go around FastAPI, so even its 500 page carries the security headers."""
     guarded = TrustedHostMiddleware(api, allowed_hosts=s.hosts, www_redirect=False)
-    return CoreMiddleware(guarded, s.trusted_networks)  # type: ignore[arg-type]
+    secure = s.public_url if s.cookie_secure else None
+    return CoreMiddleware(guarded, s.trusted_networks, secure)  # type: ignore[arg-type]
 
 
 def create_app() -> ASGIApp:

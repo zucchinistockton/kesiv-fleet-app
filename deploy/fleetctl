@@ -6,6 +6,7 @@
 # fleetctl backup                 make a backup now
 # fleetctl offsite <user@host> [port]   copy every backup to a second machine as well
 # fleetctl agent-port open <address:port> | close   the listener for node agents
+# fleetctl address domain <name> | open | show | close   the web address of the console
 # fleetctl cut-off                     refuse the certificates of all node agents at once
 # fleetctl restore <file> [--check | --recovery-key]
 # fleetctl vault-check            try to open every stored credential
@@ -43,8 +44,9 @@ case "$command" in
     fi ;;
   offsite) exec /opt/kesiv-fleet/current/deploy/offsite.sh setup "$@" ;;
   agent-port) exec /opt/kesiv-fleet/current/deploy/agent-port.sh "$@" ;;
+  address) exec /opt/kesiv-fleet/current/deploy/address.sh "$@" ;;
   restore) exec /opt/kesiv-fleet/current/deploy/restore.sh "$@" ;;
-  setup-link | vault-check | cut-off | adopt)
+  setup-link | vault-check | cut-off | adopt | tell-address)
     # Same user, sandbox and vault key as the service.
     if [ -t 0 ]; then io=--pty; else io=--pipe; fi
     url="postgresql+asyncpg://fleet_app@/${FLEET_DATABASE:-kesiv_fleet}?host=/var/run/postgresql"
@@ -53,5 +55,5 @@ case "$command" in
       -p LoadCredential=vault_identity:/etc/kesiv-fleet/vault_identity -p WorkingDirectory=/opt/kesiv-fleet/current \
       -p ProtectSystem=strict -p ProtectHome=yes -p PrivateTmp=yes -p NoNewPrivileges=yes -p UMask=0077 \
       /opt/kesiv-fleet/current/venv/bin/python -m app.cli "$command" "$@" ;;
-  *) sed -n '2,11s/^# //p' "$0"; [ "$command" = help ] ;;
+  *) sed -n '2,12s/^# //p' "$0"; [ "$command" = help ] ;;
 esac

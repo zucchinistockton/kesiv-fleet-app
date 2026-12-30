@@ -115,6 +115,7 @@ class ReportIn(Strict):
     version: Short
     facts: Facts
     containers: Annotated[list[Seen], Field(max_length=500)]
+    missed: bool = False  # the runtime did not answer, so the list says nothing
     guard: Annotated[dict[Short, Guard], Field(max_length=500, default_factory=dict)]
     samples: Annotated[dict[Short, Annotated[list[Sample], Field(max_length=60)]],
                        Field(max_length=500, default_factory=dict)]  # fmt: skip
@@ -259,7 +260,8 @@ def create_listener(
         node.offline_alerted_at = None
         node.facts = body.facts.model_dump(mode="json")
         seen = body.model_dump(mode="json", include={"containers", "guard"})
-        if node.observed != seen:
+        # Without an answer of the runtime the last known containers stay; the gap says why.
+        if not body.missed and node.observed != seen:
             node.observed = seen
         stmt = select(Container.id, Container.server_id, Container.name)
         boxes = (await db.execute(stmt.where(Container.server_id == node.server_id))).all()

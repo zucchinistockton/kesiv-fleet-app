@@ -5,13 +5,14 @@ from __future__ import annotations
 import datetime as dt
 from decimal import Decimal
 
+import httpx
 import pyrage
 import pytest
 from pyrage import x25519
 
 from app.core import totp
 from app.core.dates import add_months, anchor_for, first_due_after, next_period
-from app.core.middleware import client_ip
+from app.core.middleware import CoreMiddleware, client_ip
 from app.core.money import convert, from_minor, to_minor
 from app.core.vault import Vault, VaultError
 from app.jobs import mark_for, parse_ecb
@@ -135,3 +136,25 @@ def test_forwarded_address_is_believed_only_from_the_proxy():
     assert client_ip("127.0.0.1", "6.6.6.6, 9.9.9.9", trusted) == "9.9.9.9"
     assert client_ip("8.8.8.8", "9.9.9.9", trusted) == "8.8.8.8"
     assert client_ip("127.0.0.1", "nonsense", trusted) == "127.0.0.1"
+
+
+@pytest.mark.parametrize(
+    ("secure_url", "proto", "status", "hsts"),
+    [
+        ("https://fleet.example.com", "http", 308, False),
+        ("https://fleet.example.com", "https", 200, True),
+        ("https://fleet.example.com", None, 200, False),  # the SSH tunnel
+        (None, "http", 200, False),
+    ],
+)
+async def test_a_public_console_answers_only_over_https(secure_url, proto, status, hsts):
+    async def app(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b"private"})
+
+    transport = httpx.ASGITransport(CoreMiddleware(app, (), secure_url))
+    async with httpx.AsyncClient(transport=transport, base_url="http://x") as http:
+        r = await http.get("/servers", headers={"x-forwarded-proto": proto} if proto else {})
+    assert (r.status_code, "strict-transport-security" in r.headers) == (status, hsts)
+    if status == 308:
+        assert r.headers["location"] == "https://fleet.example.com/" and not r.content
