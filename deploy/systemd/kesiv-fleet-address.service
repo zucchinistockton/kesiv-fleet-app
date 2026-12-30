@@ -1,0 +1,22 @@
+[Unit]
+Description=Kesiv Fleet trial address (Cloudflare quick tunnel)
+After=network-online.target kesiv-fleet.service
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+RuntimeDirectory=kesiv-fleet-address
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8000 --logfile /run/kesiv-fleet-address/log
+# "+": as root, because it writes the address into the settings.
+ExecStartPost=+/opt/kesiv-fleet/current/deploy/trial-address.sh started
+TimeoutStartSec=300
+Restart=always
+RestartSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

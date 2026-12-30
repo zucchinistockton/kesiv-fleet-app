@@ -52,7 +52,7 @@ async def test_import_keeps_the_hour(res, owner):
       - alias: a
         containers:
           - {name: quoted, expires_at: "2027-11-28T15:40:00+08:00", cycle: annual}
-          - {name: plain, expires_at: 2027-11-27T15:44:00+08:00, expires_source: owner_set}
+          - {name: plain, expires_at: 2027-11-26T09:30:00+08:00, expires_source: owner_set}
           - {name: day, expires_at: 2027-12-01}
           - {name: open}"""
     r = await owner.post("/import", json={"text": text, "apply": True})
@@ -61,7 +61,7 @@ async def test_import_keeps_the_hour(res, owner):
     found = {c["name"]: c for c in (await get(owner, s["id"]))["containers"]}
     assert {k: c["expires_at"] for k, c in found.items()} == {
         "quoted": "2027-11-28T15:40:00+08:00",
-        "plain": "2027-11-27T15:44:00+08:00",
+        "plain": "2027-11-26T09:30:00+08:00",
         "day": "2027-12-01T23:59:59+08:00",
         "open": None,
     }

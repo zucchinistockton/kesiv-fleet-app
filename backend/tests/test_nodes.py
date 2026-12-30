@@ -358,3 +358,20 @@ def test_records_are_compared_with_reality():
         "fine": [], "late": ["runs_after_end"], "off": ["stopped"], "date": ["other_end"],
         "days": ["other_days"], "gone": ["not_there"], "new": ["not_recorded"],
     }  # fmt: skip
+
+
+async def test_a_runtime_that_does_not_answer_hides_nothing(res, owner, door):
+    sid = await make_server(owner, "la-1")
+    await add(owner, sid, "c1")
+    a = await door(sid)
+    await a.enrol(res)
+    await a.send(report(seen("c1")))
+    gap = {**FACTS, "gaps": ["container runtime: timeout"]}
+    r = await a.send({**report(), "facts": gap, "missed": True})
+    assert r.status_code == 200, r.text
+    node = await look(owner, sid)
+    assert [(c["name"], c["differences"]) for c in node["containers"]] == [("c1", [])]
+    assert node["facts"]["gaps"] == gap["gaps"]
+    await a.send(report())  # an honest empty list still counts
+    (c1,) = (await look(owner, sid))["containers"]
+    assert c1["differences"] == ["not_there"]

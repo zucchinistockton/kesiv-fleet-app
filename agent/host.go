@@ -41,6 +41,7 @@ type report struct {
 	Version    string              `json:"version"`
 	Facts      facts               `json:"facts"`
 	Containers []container         `json:"containers"`
+	Missed     bool                `json:"missed"` // a runtime did not answer: containers are missing here
 	Guard      map[string]guard    `json:"guard"`
 	Samples    map[string][]sample `json:"samples,omitempty"`
 }
@@ -61,12 +62,14 @@ func gather(ctx context.Context, drivers []driver) *report {
 		f, err := d.facts(ctx)
 		if err != nil {
 			gap("container runtime", err)
+			r.Missed = true
 			continue
 		}
 		r.Facts.Runtimes = append(r.Facts.Runtimes, f)
 		found, err := d.list(ctx)
 		if err != nil {
 			gap(f.Kind+" containers", err)
+			r.Missed = true
 			continue
 		}
 		r.Containers = append(r.Containers, found...)
