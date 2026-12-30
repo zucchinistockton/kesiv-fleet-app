@@ -17,6 +17,16 @@ ssh -N -L 8080:127.0.0.1:8080 -p <ssh port> root@<host>
 
 Then open <http://localhost:8080>. The first time, `fleetctl setup-link` prints a link that is valid for 30 minutes and works once.
 
+### Without a tunnel: a trial address
+`fleetctl address open` gives the console a web address at once: a Cloudflare quick tunnel, without account, token or open port. For trying out only:
+
+- It counts only when the address answers. Until then the console stays as it was, the service tries again every few minutes, and the address comes by Telegram.
+- The name is random and changes when the tunnel restarts; the new one is sent by Telegram.
+- Whoever knows the name reaches the sign-in page. Password, authenticator and the limit on attempts protect it; there is no list of allowed addresses.
+- `fleetctl address close` goes back to loopback. The SSH tunnel works all the time.
+
+The lasting way is a name of your own (ADR-013): it needs a Cloudflare token that may edit the zone.
+
 ## Everyday commands
 | Command | What it does |
 |---|---|

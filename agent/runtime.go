@@ -85,11 +85,25 @@ type lxc struct {
 	http *http.Client
 }
 
+// Incus and LXD take the next connection only after the first byte of the one before. A connection
+// that says nothing therefore stops the whole runtime, for everybody. Go keeps such spare
+// connections for reuse, so nothing is kept here: one connection for one question, closed at once,
+// and dead after patience whatever happens.
+const patience = 20 * time.Second
+
 func newLXC(kind, socket string) *lxc {
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		if err != nil {
+			return nil, err
+		}
+		time.AfterFunc(patience, func() { conn.Close() })
+		return conn, nil
 	}
-	return &lxc{kind, &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{DialContext: dial}}}
+	return &lxc{kind, &http.Client{
+		Timeout:   patience,
+		Transport: &http.Transport{DialContext: dial, DisableKeepAlives: true},
+	}}
 }
 
 // get is the only way to the runtime, and it can only ask.

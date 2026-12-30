@@ -140,3 +140,4 @@
 | ADR-019 | Incudal and OneClickVirt are references only; no two-day trial for the MVP (changes ADR-007) | proposed |
 | ADR-020 | Abuse is detected on the host from connection tracking events and cgroup files, without firewall rules and without looking into containers; the connection log stays on the node | proposed |
 | ADR-021 | The agent sends plain HTTPS requests over mTLS (TLS 1.3) instead of holding a WebSocket: one report a minute, jobs later by long poll. Nothing to keep alive, every request is authorised against the database, so a revoked certificate fails at the next request. The listener has no vault key and few database rights; the console process signs certificates | accepted with #12 |
+| ADR-022 | Until the owner has a name of their own, a Cloudflare quick tunnel can give the console a random https address (`fleetctl address open`). An exception to ADR-013 for trying out; off by default | accepted |

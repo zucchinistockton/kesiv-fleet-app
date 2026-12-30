@@ -10,7 +10,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 const twoContainers = `[
@@ -139,7 +142,7 @@ func TestOneBrokenRuntimeDoesNotHideTheOther(t *testing.T) {
 	good, _ := fakeRuntime(t, "incus")
 	bad := newLXC("lxd", "/nonexistent")
 	r := gather(context.Background(), []driver{bad, good})
-	if len(r.Containers) != 2 || len(r.Facts.Gaps) != 1 || !strings.Contains(r.Facts.Gaps[0], "container runtime") {
+	if !r.Missed || len(r.Containers) != 2 || len(r.Facts.Gaps) != 1 || !strings.Contains(r.Facts.Gaps[0], "container runtime") {
 		t.Errorf("containers %d, gaps %v", len(r.Containers), r.Facts.Gaps)
 	}
 }
@@ -159,5 +162,98 @@ func TestRealRuntime(t *testing.T) {
 	r := gather(context.Background(), found)
 	if len(r.Containers) == 0 || len(r.Facts.Gaps) != 0 {
 		t.Errorf("containers %d, gaps %v", len(r.Containers), r.Facts.Gaps)
+	}
+	// Reading must never stop others from using the runtime. With connections kept for reuse a real
+	// Incus stood still after 175 of these rounds.
+	for n := range 500 {
+		if r := gather(context.Background(), findRuntimes()); r.Missed {
+			t.Fatalf("round %d: %v", n, r.Facts.Gaps)
+		}
+		if n%10 == 0 {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			_, err := findRuntimes()[0].facts(ctx)
+			cancel()
+			if err != nil {
+				t.Fatalf("round %d: the runtime does not answer others: %v", n, err)
+			}
+		}
+	}
+}
+
+// Incus waits for the first byte of a connection before it takes the next one. This listener
+// remembers every connection, so a spare one that never says anything is found.
+type watched struct {
+	net.Listener
+	mu    sync.Mutex
+	conns []*watchedConn
+}
+
+type watchedConn struct {
+	net.Conn
+	spoke, closed atomic.Bool
+}
+
+func (l *watched) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	w := &watchedConn{Conn: c}
+	l.mu.Lock()
+	l.conns = append(l.conns, w)
+	l.mu.Unlock()
+	return w, nil
+}
+
+func (c *watchedConn) Read(b []byte) (int, error) {
+	n, err := c.Conn.Read(b)
+	if n > 0 {
+		c.spoke.Store(true)
+	}
+	return n, err
+}
+
+func (c *watchedConn) Close() error {
+	c.closed.Store(true)
+	return c.Conn.Close()
+}
+
+func TestNoConnectionToTheRuntimeStaysOpen(t *testing.T) {
+	socket := filepath.Join(t.TempDir(), "s")
+	plain, err := net.Listen("unix", socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := &watched{Listener: plain}
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/1.0/instances") {
+			_, _ = w.Write([]byte(`{"metadata":[]}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"metadata":{"environment":{"server_version":"6.0.4"}}}`))
+	})}
+	go func() { _ = server.Serve(l) }()
+	defer server.Close()
+
+	const rounds = 300
+	for range rounds { // with a new client each time, like run()
+		if r := gather(context.Background(), []driver{newLXC("incus", socket)}); r.Missed {
+			t.Fatal(r.Facts.Gaps)
+		}
+	}
+	time.Sleep(200 * time.Millisecond)
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	silent, open := 0, 0
+	for _, c := range l.conns {
+		if !c.spoke.Load() {
+			silent++
+		}
+		if !c.closed.Load() {
+			open++
+		}
+	}
+	if silent != 0 || open != 0 || len(l.conns) != 2*rounds {
+		t.Errorf("%d connections for %d questions, %d said nothing, %d are still open", len(l.conns), 2*rounds, silent, open)
 	}
 }
