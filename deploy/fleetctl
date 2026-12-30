@@ -6,7 +6,7 @@
 # fleetctl backup                 make a backup now
 # fleetctl offsite <user@host> [port]   copy every backup to a second machine as well
 # fleetctl agent-port open <address:port> | close   the listener for node agents
-# fleetctl address open | show | close  a web address for trying out, by a Cloudflare quick tunnel
+# fleetctl address domain <name> | open | show | close   the web address of the console
 # fleetctl cut-off                     refuse the certificates of all node agents at once
 # fleetctl restore <file> [--check | --recovery-key]
 # fleetctl vault-check            try to open every stored credential
@@ -44,7 +44,7 @@ case "$command" in
     fi ;;
   offsite) exec /opt/kesiv-fleet/current/deploy/offsite.sh setup "$@" ;;
   agent-port) exec /opt/kesiv-fleet/current/deploy/agent-port.sh "$@" ;;
-  address) exec /opt/kesiv-fleet/current/deploy/trial-address.sh "$@" ;;
+  address) exec /opt/kesiv-fleet/current/deploy/address.sh "$@" ;;
   restore) exec /opt/kesiv-fleet/current/deploy/restore.sh "$@" ;;
   setup-link | vault-check | cut-off | adopt | tell-address)
     # Same user, sandbox and vault key as the service.

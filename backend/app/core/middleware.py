@@ -58,9 +58,10 @@ def client_ip(peer: str | None, forwarded: str | None, trusted: tuple[Network, .
 
 
 class CoreMiddleware:
-    def __init__(self, app: ASGIApp, trusted: tuple[Network, ...]):
+    def __init__(self, app: ASGIApp, trusted: tuple[Network, ...], secure_url: str | None = None):
         self.app = app
         self.trusted = trusted
+        self.secure_url = secure_url  # set once the console has a web address
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -73,6 +74,8 @@ class CoreMiddleware:
         state = scope.setdefault("state", {})
         state["request_id"] = rid
         state["client_ip"] = client_ip(peer, headers.get("x-forwarded-for"), self.trusted)
+        # Only the proxy in front says this; the SSH tunnel does not.
+        arrived = headers.get("x-forwarded-proto") if self.secure_url else None
         is_api = scope["path"].startswith("/api/")
         started, status = time.perf_counter(), 0
 
@@ -83,6 +86,8 @@ class CoreMiddleware:
                 extra = {**HEADERS, "x-request-id": rid}
                 if is_api:
                     extra["cache-control"] = "no-store"
+                if arrived == "https":
+                    extra["strict-transport-security"] = "max-age=31536000"
                 message["headers"] = [
                     *message.get("headers", []),
                     *((k.encode(), v.encode()) for k, v in extra.items()),
@@ -96,6 +101,11 @@ class CoreMiddleware:
             await _send({"type": "http.response.body", "body": body})
 
         try:
+            if arrived == "http":  # nothing is answered in the clear, not even an error
+                head = [(b"location", f"{self.secure_url}/".encode())]
+                await _send({"type": "http.response.start", "status": 308, "headers": head})
+                await _send({"type": "http.response.body", "body": b""})
+                return
             if scope["method"] in UNSAFE:
                 # A cross-site page cannot set this header without a CORS preflight, and this
                 # API never answers one.

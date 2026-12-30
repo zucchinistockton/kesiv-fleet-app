@@ -1,0 +1,22 @@
+[Unit]
+Description=Kesiv Fleet at a name of its own (Cloudflare tunnel)
+After=network-online.target kesiv-fleet.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=notify
+DynamicUser=yes
+LoadCredential=tunnel:/etc/kesiv-fleet/tunnel.json
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --config /etc/kesiv-fleet/tunnel.yml run --credentials-file ${CREDENTIALS_DIRECTORY}/tunnel
+TimeoutStartSec=60
+Restart=always
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+MemoryMax=128M
+
+[Install]
+WantedBy=multi-user.target

@@ -8,7 +8,7 @@ DynamicUser=yes
 RuntimeDirectory=kesiv-fleet-address
 ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --url http://127.0.0.1:8000 --logfile /run/kesiv-fleet-address/log
 # "+": as root, because it writes the address into the settings.
-ExecStartPost=+/opt/kesiv-fleet/current/deploy/trial-address.sh started
+ExecStartPost=+/opt/kesiv-fleet/current/deploy/address.sh started
 TimeoutStartSec=300
 Restart=always
 RestartSec=120
