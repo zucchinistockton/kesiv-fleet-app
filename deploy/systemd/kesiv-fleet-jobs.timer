@@ -1,0 +1,9 @@
+[Unit]
+Description=Run the Kesiv Fleet jobs every hour
+
+[Timer]
+OnCalendar=*:07
+Persistent=true
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,49 @@
+[Unit]
+Description=Kesiv Fleet listener for node agents
+After=network-online.target postgresql.service kesiv-fleet.service
+Wants=network-online.target postgresql.service
+StartLimitIntervalSec=0
+
+# Enabled by "fleetctl agent-port open", not by the installer.
+[Service]
+# Its own user and database role, and no vault key: this is the only process nodes can reach.
+User=fleet_agent
+WorkingDirectory=/opt/kesiv-fleet/current
+# The container's filter admits only addresses of connected servers (deploy/host/isolate.sh).
+Environment=FLEET_AGENT_HOST=0.0.0.0
+Environment=FLEET_AGENT_BINARY=/opt/kesiv-fleet/current/kesiv-agent
+EnvironmentFile=/etc/kesiv-fleet/env
+StateDirectory=kesiv-fleet-agents
+StateDirectoryMode=0700
+ExecStart=/opt/kesiv-fleet/current/venv/bin/python -m app.cli agents
+Restart=always
+RestartSec=3
+MemoryMax=200M
+
+CapabilityBoundingSet=
+InaccessiblePaths=/etc/kesiv-fleet/vault_identity
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

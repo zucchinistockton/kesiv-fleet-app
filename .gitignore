@@ -1,0 +1,15 @@
+# never commit secrets or real fleet data
+*.pw
+*.env
+.env*
+*.key
+*.pem
+id_*
+*.age
+*.sqlite
+*.db
+fleet/fleet.yaml
+fleet/*.local.yaml
+__pycache__/
+node_modules/
+out/

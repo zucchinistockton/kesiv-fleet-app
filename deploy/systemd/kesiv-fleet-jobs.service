@@ -1,0 +1,40 @@
+[Unit]
+Description=Kesiv Fleet hourly jobs: exchange rates, due dates, reminders
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+
+[Service]
+Type=oneshot
+User=fleet_app
+WorkingDirectory=/opt/kesiv-fleet/current
+EnvironmentFile=/etc/kesiv-fleet/env
+# Only this process gets the vault key; the file itself stays readable by root alone.
+LoadCredential=vault_identity:/etc/kesiv-fleet/vault_identity
+ExecStart=/opt/kesiv-fleet/current/venv/bin/python -m app.cli jobs
+MemoryMax=300M
+TimeoutStartSec=5min
+
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+

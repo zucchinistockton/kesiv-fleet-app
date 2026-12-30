@@ -1,0 +1,9 @@
+# Supply-chain settings.
+packages: ['.']
+# vue-i18n declares engines.node >= 22 for its dev tooling only.
+engineStrict: false
+# Only registry packages as transitive dependencies (no git or tarball URLs).
+blockExoticSubdeps: true
+# Ignore versions younger than 7 days: hijacked releases are usually pulled by then.
+minimumReleaseAge: 10080
+trustPolicy: no-downgrade

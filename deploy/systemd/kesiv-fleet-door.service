@@ -1,0 +1,15 @@
+[Unit]
+Description=Let only the addresses of connected servers reach the agent port
+After=nftables.service postgresql.service
+ConditionPathExists=/etc/nftables.conf
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kesiv-fleet/current/deploy/agent-port.sh refresh
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_SETUID CAP_SETGID
+InaccessiblePaths=/etc/kesiv-fleet/vault_identity
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict

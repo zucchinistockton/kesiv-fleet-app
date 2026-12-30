@@ -1,0 +1,45 @@
+[Unit]
+Description=Kesiv Fleet console
+After=network-online.target postgresql.service
+Wants=network-online.target postgresql.service
+StartLimitIntervalSec=0
+
+[Service]
+User=fleet_app
+WorkingDirectory=/opt/kesiv-fleet/current
+Environment=FLEET_STATIC_DIR=/opt/kesiv-fleet/current/console
+Environment=FLEET_AGENT_BINARY=/opt/kesiv-fleet/current/kesiv-agent
+EnvironmentFile=/etc/kesiv-fleet/env
+# Only this process gets the vault key; the file itself stays readable by root alone.
+LoadCredential=vault_identity:/etc/kesiv-fleet/vault_identity
+ExecStart=/opt/kesiv-fleet/current/venv/bin/python -m app.cli serve
+Restart=always
+RestartSec=3
+MemoryMax=300M
+
+CapabilityBoundingSet=
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateTmp=yes
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+ProtectSystem=strict
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

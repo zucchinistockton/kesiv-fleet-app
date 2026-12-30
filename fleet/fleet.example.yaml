@@ -1,0 +1,57 @@
+# Phase 0a fleet file. Copy to fleet/fleet.yaml (git-ignored) and fill in real data.
+# NEVER put passwords here: use secret_ref (a path in your vault / pw file name).
+currency_report: USD
+fx:            # rough conversion rates to currency_report (update when you like)
+  USD: 1
+  CNY: 0.14
+  EUR: 1.08
+  JPY: 0.0066
+providers:
+  - id: racknerd
+    name: RackNerd
+    panel_url: https://my.racknerd.com
+    tos_allows_resale: unknown
+    tos_allows_proxy: unknown
+accounts:
+  - id: rn-main
+    provider: racknerd
+    login: someone@example.com
+    secret_ref: vault:provider/racknerd/rn-main
+    twofa: totp
+servers:
+  - alias: example-la-1
+    provider: racknerd
+    account: rn-main
+    status: active                 # active | cancelling | cancelled | expired | suspended | lost
+    location: {country: US, city: Los Angeles}
+    specs: {vcpu: 2, ram_mb: 2048, disk_gb: 40, bandwidth_mbps: 1000, traffic_gb: 4000, virt: kvm}
+    ips: [198.51.100.10]
+    # behind a shared address: ips: [{ip: 198.51.100.10, is_nat: true, port_range: "20000-20099,30000"}]
+    route_tags: [cn2gia]
+    role_tags: [proxy, lxc-host]
+    ssh: {port: 22022, user: root, secret_ref: vault:host/example-la-1/root}
+    contract:
+      started: 2026-11-27
+      cycle: annual                # monthly | quarterly | semiannual | annual | biennial | triennial | one_time | free
+      price: 18.66
+      currency: USD
+      renewal_price: 18.66
+      next_due: 2027-11-27
+      auto_renew: false
+      cancel_at_period_end: false
+    sources:
+      - {kind: forum_post, url: https://www.nodeseek.com/post-000000-1, title: "Black Friday deal"}
+      - {kind: review, url: https://example.com/review}
+    evaluations:
+      - {tool: yabs, date: 2026-11-28, summary: "GB6 single 1100 / multi 2000; iperf LA 900 Mbps"}
+    containers:
+      - name: c1
+        role: proxy
+        customer: "customer 1"
+        expires_at: 2027-11-30T12:00:00+08:00   # a day without a time means until 23:59:59
+        expires_source: owner_set  # order | purchase_record | container_created | owner_set
+        cycle: annual              # monthly | quarterly | semiannual | annual | none
+        auto_renew: false
+        grace_days: 3            # running after expiry
+        freeze_days: 7
+        auto_destroy: true

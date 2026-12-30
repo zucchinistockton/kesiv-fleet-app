@@ -1,0 +1,26 @@
+[Unit]
+Description=Kesiv Fleet encrypted database backup
+After=postgresql.service
+Wants=postgresql.service
+OnSuccess=kesiv-fleet-offsite.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/kesiv-fleet/current/deploy/backup.sh
+TimeoutStartSec=30min
+Nice=10
+
+# Root only to become the postgres user and to own the files; it needs no network and no vault key.
+CapabilityBoundingSet=CAP_SETUID CAP_SETGID CAP_DAC_READ_SEARCH
+InaccessiblePaths=/etc/kesiv-fleet/vault_identity
+NoNewPrivileges=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+ReadWritePaths=/var/backups/kesiv-fleet
+RestrictNamespaces=yes

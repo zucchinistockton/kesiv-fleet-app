@@ -1,0 +1,117 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements-dev.lock
+      - run: pip install -q --require-hashes -r requirements-dev.lock
+      - run: ruff format --check . && ruff check .
+      - run: bandit -q -r app -ll
+      - run: pip-audit --disable-pip --require-hashes -r requirements.lock
+      - name: Start PostgreSQL 16 (the runner's own, the same version as on the server)
+        run: |
+          sudo systemctl start postgresql
+          sudo -u postgres psql -qc "ALTER ROLE postgres PASSWORD 'test'"
+      - run: python -m pytest -q
+
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/admin/package.json
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "26.15.1"
+          cache: pnpm
+          cache-dependency-path: frontend/admin/pnpm-lock.yaml
+      - run: shellcheck -x deploy/*.sh deploy/fleetctl deploy/host/*.sh
+      - name: Check the console
+        working-directory: frontend/admin
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm lint
+          pnpm typecheck
+          pnpm test
+          pnpm audit --prod
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: false # the agent has no dependencies
+      - name: Install a real Incus with one container
+        run: |
+          sudo apt-get -q update >/dev/null
+          sudo apt-get -qy install --no-install-recommends incus dnsmasq-base >/dev/null
+          sudo incus admin init --minimal
+          sudo incus launch -q images:alpine/edge ct-1 -c limits.memory=128MiB
+          sudo iptables -P FORWARD ACCEPT # Docker on the runner drops what containers send
+          # Test scans go to this range and end here; no packet leaves the runner.
+          sudo ip link add scan0 type dummy
+          sudo ip link set scan0 up
+          sudo ip route add 203.0.113.0/24 dev scan0
+      - name: Check the agent, also against that Incus
+        working-directory: agent
+        run: |
+          test -z "$(gofmt -l .)"
+          go vet ./...
+          go test -c -race -o /tmp/agent.test .
+          sudo KESIV_REAL_RUNTIME=1 KESIV_SCAN_FROM=ct-1 /tmp/agent.test
+      - run: deploy/build.sh
+      - name: Install the release here and test it, including the loss of the server
+        run: |
+          mkdir "$RUNNER_TEMP/release"
+          tar xzf out/*.tar.gz -C "$RUNNER_TEMP/release" --strip-components=1
+          # As in a container of Incus or LXD, whose images switch these off for every service.
+          sudo mkdir -p /run/systemd/system/service.d /opt/kesiv-fleet
+          printf '%s\n' '[Service]' ProtectProc=default ProtectControlGroups=no ProtectKernelTunables=no \
+            NoNewPrivileges=no LoadCredential= | sudo tee /run/systemd/system/service.d/zzz-lxc-service.conf
+          # What a first installation left behind that failed: a link to itself.
+          sudo ln -s /opt/kesiv-fleet/current /opt/kesiv-fleet/current
+          sudo "$RUNNER_TEMP/release/deploy/install.sh"
+          sudo python3 "$RUNNER_TEMP/release/deploy/test/install_test.py" "$RUNNER_TEMP/release"
+
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false" # the account's artifact storage is full
+          GITLEAKS_ENABLE_COMMENTS: "false"

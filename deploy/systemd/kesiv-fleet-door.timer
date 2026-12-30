@@ -1,0 +1,11 @@
+[Unit]
+Description=Keep the addresses of connected servers up to date
+
+# Enabled by "fleetctl agent-port open".
+[Timer]
+OnActiveSec=5s
+OnUnitActiveSec=15s
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target
