@@ -3,6 +3,7 @@
 setup-link [--reset]  print the link that creates (or resets) the owner sign-in
 serve                 run the web app (used by systemd)
 agents                run the listener for node agents (used by systemd, as another user)
+tell-address          send the address of the console to the Telegram chat
 cut-off               refuse the certificates of all node agents at once
 jobs                  run the hourly jobs once
 vault-check           try to open every stored credential; prints counts, never values
@@ -30,7 +31,7 @@ from app.core.security import now, sha256
 from app.core.vault import VaultError
 from app.main import configure_logging, open_resources
 from app.models import SecretVersion, SetupToken, User
-from app.modules import nodes, secrets
+from app.modules import nodes, prefs, secrets, telegram
 from app.modules.secrets import ref
 
 
@@ -56,6 +57,17 @@ async def setup_link(res: Resources, reset: bool) -> int:
     # After '#': browsers keep this part to themselves, so it reaches no server log.
     print(f"Open within {ttl // 60} minutes (works once):\n")
     print(f"  {res.settings.public_url}/setup#{token}\n")
+    return 0
+
+
+async def tell_address(res: Resources) -> int:
+    async with res.db() as db:
+        token = await secrets.get_setting(db, res.vault, telegram.TOKEN_KEY)
+        chat = (await prefs.load(db)).telegram_chat_id
+    if not token or not chat:
+        print("Telegram is not connected.")
+        return 1
+    await telegram.send(res.http, token, chat, f"Kesiv Fleet: {res.settings.public_url}")
     return 0
 
 
@@ -98,6 +110,8 @@ async def _run(args: argparse.Namespace) -> int:
             return await setup_link(res, args.reset)
         if args.command == "vault-check":
             return await vault_check(res)
+        if args.command == "tell-address":
+            return await tell_address(res)
         if args.command == "cut-off":
             async with res.db() as db:
                 count = await nodes.cut_off(db, Actor("server console"))
@@ -111,7 +125,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(prog="fleetctl", description=__doc__, formatter_class=raw)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("setup-link").add_argument("--reset", action="store_true")
-    for name in ("serve", "agents", "jobs", "vault-check", "cut-off", "adopt"):
+    for name in ("serve", "agents", "jobs", "vault-check", "tell-address", "cut-off", "adopt"):
         commands.add_parser(name)
     args = parser.parse_args()
     s = get_settings()

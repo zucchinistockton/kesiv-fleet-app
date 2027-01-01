@@ -25,19 +25,29 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import AwareDatetime, Field, StringConstraints
 from sqlalchemy import or_, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from uvicorn.protocols.http.h11_impl import H11Protocol
 
 from app.core import pki
 from app.core.config import Settings
+from app.core.dates import in_zone
 from app.core.db import make_engine, make_sessionmaker
 from app.core.errors import Forbidden, NotFound, Unauthorized, install_error_handlers
-from app.models import CertificateRequest, Container, Node, NodeEnrolment
-from app.modules import abuse
+from app.models import (
+    CertificateRequest,
+    Container,
+    ContainerOrder,
+    Node,
+    NodeEnrolment,
+    ServerDay,
+)
+from app.modules import abuse, prefs
 from app.modules.abuse_rules import Address, Count, Percent, Sample, Strict
 
 log = logging.getLogger("app.agents")
 MAX_BODY = 2 * 1024 * 1024
+HOLD_S = 20  # the agent waits 30 seconds for an answer
 
 Short = Annotated[str, StringConstraints(max_length=200)]
 Csr = Annotated[str, StringConstraints(max_length=4000)]
@@ -57,11 +67,19 @@ class Facts(Strict):
     boot_id: Short = ""
     uptime_s: Count = 0
     cpus: Count = 0
+    cpu_model: Short = ""
+    cpu: Percent | None = None  # of all processors, in the last minute
     load1: Percent = 0
     memory: Count = 0  # bytes
     memory_free: Count = 0
+    swap: Count = 0
+    swap_free: Count = 0
     disk: Count = 0
     disk_free: Count = 0
+    card: Short = ""  # the one with the default route
+    addresses: Annotated[list[Address], Field(max_length=16, default_factory=list)]
+    rx: Count = 0  # bytes of that card since the server started
+    tx: Count = 0
     runtimes: Annotated[list[Runtime], Field(max_length=4, default_factory=list)]
     # Why something could not be read, for example "connection events are off on this host".
     gaps: Annotated[list[Short], Field(max_length=20, default_factory=list)]
@@ -72,6 +90,7 @@ class PortRule(Strict):
     listen: Short = ""
     connect: Short = ""
     nat: bool = False
+    note: Short = ""
 
 
 class SeenLimits(Strict):
@@ -98,6 +117,24 @@ class Seen(Strict):
     ports: Annotated[list[PortRule], Field(max_length=300, default_factory=list)]
     # Names of settings that look like a password in plain text; never their values.
     secrets: Annotated[list[Short], Field(max_length=20, default_factory=list)]
+    # Root on the server allows the console to change it.
+    managed: bool = False
+
+
+class Use(Strict):
+    """What a running container takes right now. Only shown; the rules look at samples."""
+
+    started_at: AwareDatetime | None = None
+    cpu: Percent | None = None
+    cores: Percent = 0
+    memory: Count = 0  # bytes
+    memory_limit: Count = 0
+    disk: Count = 0
+    disk_limit: Count = 0
+    processes: Count = 0
+    rx: Count = 0
+    tx: Count = 0
+    connections: Count = 0
 
 
 class Guard(Strict):
@@ -115,9 +152,21 @@ class ReportIn(Strict):
     version: Short
     facts: Facts
     containers: Annotated[list[Seen], Field(max_length=500)]
+    missed: bool = False  # the runtime did not answer, so the list says nothing
     guard: Annotated[dict[Short, Guard], Field(max_length=500, default_factory=dict)]
     samples: Annotated[dict[Short, Annotated[list[Sample], Field(max_length=60)]],
                        Field(max_length=500, default_factory=dict)]  # fmt: skip
+    usage: Annotated[dict[Short, Use], Field(max_length=500, default_factory=dict)]
+
+
+class Result(Strict):
+    id: uuid.UUID
+    ok: bool
+    error: Short = ""
+
+
+class OrdersIn(Strict):
+    results: Annotated[list[Result], Field(max_length=50)]
 
 
 class EnrolIn(Strict):
@@ -196,6 +245,21 @@ async def _certificate(
     return JSONResponse({"certificate": row.certificate, "node": str(node_id)})
 
 
+async def count_traffic(db: AsyncSession, node: Node, new: Facts, now: dt.datetime) -> None:
+    """Add what went through the server's card since the last report to the day of the owner."""
+    old = node.facts or {}
+    if not new.card or old.get("card") != new.card:
+        return  # the first measurement: nothing to compare with
+    same = old.get("boot_id") == new.boot_id
+    rx, tx = (
+        v - w if same and v >= w else v for v, w in ((new.rx, old["rx"]), (new.tx, old["tx"]))
+    )
+    day = in_zone(now, (await prefs.load(db)).timezone).date()
+    stmt = insert(ServerDay).values(server_id=node.server_id, day=day, rx=rx, tx=tx)
+    add = {"rx": ServerDay.rx + stmt.excluded.rx, "tx": ServerDay.tx + stmt.excluded.tx}
+    await db.execute(stmt.on_conflict_do_update(index_elements=["server_id", "day"], set_=add))
+
+
 def create_listener(
     db: async_sessionmaker[AsyncSession], program: Path | None = None, close: Any = None
 ) -> FastAPI:
@@ -257,9 +321,13 @@ def create_listener(
         now = dt.datetime.now(dt.UTC)
         node.last_seen_at, node.agent_version = now, body.version
         node.offline_alerted_at = None
+        await count_traffic(db, node, body.facts, now)
         node.facts = body.facts.model_dump(mode="json")
+        if not body.missed:
+            node.usage = {k: u.model_dump(mode="json") for k, u in body.usage.items()}
         seen = body.model_dump(mode="json", include={"containers", "guard"})
-        if node.observed != seen:
+        # Without an answer of the runtime the last known containers stay; the gap says why.
+        if not body.missed and node.observed != seen:
             node.observed = seen
         stmt = select(Container.id, Container.server_id, Container.name)
         boxes = (await db.execute(stmt.where(Container.server_id == node.server_id))).all()
@@ -269,6 +337,40 @@ def create_listener(
         await db.commit()
         unknown = sorted(body.samples.keys() - {b.name for b in boxes})
         return {"time": now.isoformat(), "unknown": unknown}
+
+    @app.post("/agent/v1/orders")
+    async def orders(body: OrdersIn, node: Caller, db: DB) -> dict[str, Any]:
+        """Take the results, then hold the line until there is an order for this server."""
+        mine, known = ContainerOrder, {r.id: r for r in body.results}
+        stmt = select(mine).where(
+            mine.id.in_(known), mine.node_id == node.id, mine.state.in_(("sent", "unknown"))
+        )
+        for o in await db.scalars(stmt.with_for_update()):
+            r = known[o.id]
+            o.state, o.error = ("done", None) if r.ok else ("failed", r.error or "failed")
+            o.finished_at = dt.datetime.now(dt.UTC)
+        ident = node.id
+        await db.commit()
+        for _ in range(HOLD_S):
+            now = dt.datetime.now(dt.UTC)
+            stmt = (
+                select(mine)
+                .join(Node, Node.id == mine.node_id)
+                .where(mine.node_id == ident, mine.state == "waiting", mine.until > now)
+                .where(Node.revoked_at.is_(None))
+                .order_by(mine.created_at)
+                .limit(5)
+            )
+            # Each order is handed out once. If it gets lost, the owner is asked, not the server.
+            found = (await db.scalars(stmt.with_for_update(of=mine, skip_locked=True))).all()
+            for o in found:
+                o.state, o.sent_at = "sent", now
+            answer = [{"order": o.text, "signature": o.signature} for o in found]
+            await db.commit()
+            if answer:
+                return {"orders": answer}
+            await asyncio.sleep(1)
+        return {"orders": []}
 
     return app
 

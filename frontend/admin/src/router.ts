@@ -14,6 +14,7 @@ export const router = createRouter({
         { path: '', name: 'dashboard', component: () => import('./pages/DashboardPage.vue') },
         { path: 'servers', name: 'servers', component: () => import('./pages/ServersPage.vue') },
         { path: 'servers/:id', name: 'server', component: () => import('./pages/ServerPage.vue'), props: true },
+        { path: 'servers/:id/containers/:name', name: 'instance', component: () => import('./pages/InstancePage.vue'), props: true },
         { path: 'providers', name: 'providers', component: () => import('./pages/ProvidersPage.vue') },
         { path: 'security', name: 'abuse', component: () => import('./pages/AbusePage.vue') },
         { path: 'import', name: 'import', component: () => import('./pages/ImportPage.vue') },

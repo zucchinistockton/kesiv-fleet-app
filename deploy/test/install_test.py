@@ -13,6 +13,7 @@ import hmac
 import http.cookiejar
 import json
 import re
+import socket
 import struct
 import subprocess
 import sys
@@ -196,6 +197,60 @@ assert time.time() - began < 120, "an alert must come within two minutes"
 assert run("incus", "list", "-f", "csv", "-c", "s", "ct-1").strip() == "RUNNING", "nothing may be stopped"
 memory = int(run("systemctl", "show", "-P", "MemoryPeak", "kesiv-agent")) // 2**20
 step(f"a port scan opens a case after {time.time() - began:.0f} s; the agent needed {memory} MiB at most")
+
+# Changing a container: first the server has to allow it, then every order goes the whole way.
+HERE = f"/servers/{server}/instances/ct-1"
+sql("UPDATE sessions SET stepup_until = now() + interval '10 minutes'")
+
+
+def until(what: str, check) -> dict:
+    for _ in range(180):
+        page = web("GET", HERE)
+        if check(page):
+            return page
+        time.sleep(0.5)
+    sys.exit(f"{what}: {page['orders'][:2]} {page['seen']}\n" + run("journalctl", "-u", "kesiv-agent", "-n", "20", "--no-pager"))
+
+
+def change(**body: object) -> None:
+    made = web("POST", f"{HERE}/orders", body, 202)["id"]
+    page = until(str(body), lambda p: p["orders"][0]["id"] == made and p["orders"][0]["finished_at"])
+    assert page["orders"][0]["state"] == "done", page["orders"][0]
+
+
+web("POST", f"{HERE}/orders", {"action": "stop"}, 409)
+run("kesiv-agent", "manage", "ct-1")
+until("managed", lambda p: p["seen"]["managed"])
+rule = {"protocol": "tcp", "external": "20080", "internal": "80", "note": "web"}
+change(action="ports", add=[rule, {**rule, "protocol": "udp", "external": "20100-20109", "internal": "20100-20109"}])
+run("incus", "exec", "ct-1", "--", "sh", "-c", "nohup nc -lk -p 80 -e echo hello >/dev/null 2>&1 &")
+time.sleep(1)
+with socket.create_connection(("127.0.0.1", 20080), 5) as s:
+    assert s.recv(10).startswith(b"hello")
+page = until("ports", lambda p: len(p["seen"]["ports"]) == 2)
+change(action="ports", remove=[{"protocol": p["protocol"], "listen": p["listen"]} for p in page["seen"]["ports"]])
+assert ":20080" not in run("ss", "-Hltn")
+change(action="limits", cpu=1, memory=200)
+assert run("incus", "config", "get", "ct-1", "limits.memory").strip() == "200MiB"
+change(action="key", key=open("/root/second/host.pub").read().strip())
+assert "ssh-ed25519" in run("incus", "exec", "ct-1", "--", "cat", "/root/.ssh/authorized_keys")
+change(action="restart")
+step("ports, limits, a login key and a restart go from the console to the container")
+
+web("POST", f"{HERE}/deletion", {"name": "ct-1"}, 202)
+until("stopped", lambda p: p["seen"]["state"] == "stopped")
+assert run("incus", "list", "-f", "csv", "-c", "s", "ct-1").strip() == "STOPPED"
+time.sleep(20)
+assert "ct-1" in run("incus", "list", "-f", "csv", "-c", "n"), "it must wait a day"
+sql("UPDATE containers SET delete_at = now()")
+for _ in range(180):
+    if "ct-1" not in run("incus", "list", "-f", "csv", "-c", "n"):
+        break
+    time.sleep(0.5)
+else:
+    sys.exit(f"not deleted: {web('GET', HERE)['orders'][:2]}")
+step("a deletion stops the container, waits, and then removes it")
+
 assert "1 agents are cut off" in run("fleetctl", "cut-off")
 run("systemctl", "restart", "kesiv-agent")
 for _ in range(40):

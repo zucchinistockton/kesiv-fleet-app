@@ -262,28 +262,118 @@ export type AbuseLimits = Record<
   number
 >
 export type NodeDifference = 'not_recorded' | 'not_there' | 'runs_after_end' | 'stopped' | 'other_end' | 'other_days' | 'plain_password'
+export interface Use {
+  started_at: string | null
+  cpu: number | null
+  cores: number
+  memory: number
+  memory_limit: number
+  disk: number
+  disk_limit: number
+  processes: number
+  rx: number
+  tx: number
+  connections: number
+}
+export interface Traffic {
+  rx: number
+  tx: number
+}
+export interface PortRule {
+  protocol: string
+  listen: string
+  connect: string
+  nat: boolean
+  note?: string
+}
+export interface NewPort {
+  protocol: 'tcp' | 'udp'
+  external: string
+  internal: string
+  note: string
+}
+export type OrderAction = 'start' | 'stop' | 'restart' | 'kill' | 'ports' | 'limits' | 'key' | 'delete'
+export interface Order {
+  id: string
+  action: OrderAction
+  state: 'waiting' | 'sent' | 'done' | 'failed' | 'expired' | 'unknown'
+  error: string | null
+  actor: string
+  created_at: string
+}
+export interface Seen {
+  runtime: 'incus' | 'lxd'
+  state: 'running' | 'stopped' | 'frozen' | 'error'
+  vm: boolean
+  image: string
+  created_at: string | null
+  autostart: boolean
+  addresses: string[]
+  limits: { cpu: string; memory: string; disk: string; processes: string; ingress: string; egress: string }
+  ports: PortRule[]
+  secrets: string[]
+  /** Root on the server lets the console change it. */
+  managed?: boolean
+}
+/** One container with everything that is known about it. */
+export interface Instance {
+  name: string
+  server: { id: string; alias: string; ips: string[] }
+  node: { state: NodeState; last_seen_at: string | null } | null
+  record: Container | null
+  seen: Seen | null
+  guard: { expires_at: string | null; grace_days: number; freeze_days: number } | null
+  differences: NodeDifference[]
+  agrees_since: string | null
+  usage: Use | null
+  traffic: { day: Traffic; week: Traffic } | null
+  orders: Order[]
+  delete_at: string | null
+  cases: Pick<AbuseCase, 'id' | 'rule' | 'level' | 'state' | 'last_seen_at'>[]
+  events: { id: string; kind: 'created' | 'renewed' | 'modified' | 'deleted'; at: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null; actor: string }[]
+}
+export type NodeState = 'online' | 'waiting' | 'silent' | 'revoked'
+/** One line per connected server, for the list. */
+export interface NodeLine {
+  server_id: string
+  state: NodeState
+  load: { cpu: number | null; memory: number; memory_free: number; disk: number; disk_free: number } | null
+}
 export interface NodeDetail {
   /** False until the owner has opened the port that agents dial. */
   port_open: boolean
   node: {
     id: string
-    state: 'online' | 'waiting' | 'silent' | 'revoked'
+    state: NodeState
     agent_version: string | null
     last_seen_at: string | null
     cert_until: string | null
     facts: {
+      hostname: string
+      os: string
+      kernel: string
+      uptime_s: number
+      cpus: number
+      cpu_model: string
+      cpu: number | null
+      load1: number
       runtimes: { kind: 'incus' | 'lxd'; version: string }[]
       memory: number
       memory_free: number
+      swap: number
+      swap_free: number
       disk: number
       disk_free: number
+      addresses: string[]
       gaps: string[]
     } | null
+    usage: Record<string, Use> | null
+    traffic: { today: Traffic; month: Traffic; since: string | null }
     containers: {
       name: string
       recorded: string | null
       agrees_since: string | null
-      seen: { state: 'running' | 'stopped' | 'frozen' | 'error'; limits: { cpu: string; memory: string; disk: string }; secrets: string[] } | null
+      seen: Seen | null
       guard: { expires_at: string | null; grace_days: number; freeze_days: number } | null
       differences: NodeDifference[]
     }[]

@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strconv"
 	"strings"
@@ -18,11 +20,19 @@ type facts struct {
 	BootID     string         `json:"boot_id"`
 	UptimeS    int64          `json:"uptime_s"`
 	CPUs       int            `json:"cpus"`
+	CPUModel   string         `json:"cpu_model"`
+	CPU        *float64       `json:"cpu"` // percent of all processors in the last minute
 	Load1      float64        `json:"load1"`
 	Memory     int64          `json:"memory"`
 	MemoryFree int64          `json:"memory_free"`
+	Swap       int64          `json:"swap"`
+	SwapFree   int64          `json:"swap_free"`
 	Disk       uint64         `json:"disk"`
 	DiskFree   uint64         `json:"disk_free"`
+	Card       string         `json:"card"` // the network card with the default route
+	Addresses  []string       `json:"addresses"`
+	Rx         uint64         `json:"rx"` // bytes of that card since the start of the server
+	Tx         uint64         `json:"tx"`
 	Runtimes   []runtimeFacts `json:"runtimes"`
 	Gaps       []string       `json:"gaps"`
 }
@@ -41,8 +51,10 @@ type report struct {
 	Version    string              `json:"version"`
 	Facts      facts               `json:"facts"`
 	Containers []container         `json:"containers"`
+	Missed     bool                `json:"missed"` // a runtime did not answer: containers are missing here
 	Guard      map[string]guard    `json:"guard"`
 	Samples    map[string][]sample `json:"samples,omitempty"`
+	Usage      map[string]taken    `json:"usage,omitempty"` // running containers, just now
 }
 
 var guardFile = "/etc/vps-lxc/lifecycle.json"
@@ -61,12 +73,14 @@ func gather(ctx context.Context, drivers []driver) *report {
 		f, err := d.facts(ctx)
 		if err != nil {
 			gap("container runtime", err)
+			r.Missed = true
 			continue
 		}
 		r.Facts.Runtimes = append(r.Facts.Runtimes, f)
 		found, err := d.list(ctx)
 		if err != nil {
 			gap(f.Kind+" containers", err)
+			r.Missed = true
 			continue
 		}
 		r.Containers = append(r.Containers, found...)
@@ -99,7 +113,7 @@ func short(s string) string {
 }
 
 func hostFacts() facts {
-	f := facts{CPUs: runtime.NumCPU(), Runtimes: []runtimeFacts{}, Gaps: []string{}}
+	f := facts{CPUs: runtime.NumCPU(), Runtimes: []runtimeFacts{}, Gaps: []string{}, Addresses: []string{}}
 	f.Hostname, _ = os.Hostname()
 	f.OS = field(read("/etc/os-release"), "PRETTY_NAME=")
 	f.Kernel = strings.TrimSpace(read("/proc/sys/kernel/osrelease"))
@@ -113,11 +127,59 @@ func hostFacts() facts {
 	}
 	memory := read("/proc/meminfo")
 	f.Memory, f.MemoryFree = kilobytes(memory, "MemTotal:"), kilobytes(memory, "MemAvailable:")
+	f.Swap, f.SwapFree = kilobytes(memory, "SwapTotal:"), kilobytes(memory, "SwapFree:")
+	_, model, _ := strings.Cut(field(read("/proc/cpuinfo"), "model name"), ":")
+	f.CPUModel = short(strings.TrimSpace(model))
+	if f.Card = outside(read("/proc/net/route")); f.Card != "" {
+		f.Rx = number(read(filepath.Join(cards, f.Card, "statistics", "rx_bytes")))
+		f.Tx = number(read(filepath.Join(cards, f.Card, "statistics", "tx_bytes")))
+		f.Addresses = addressesOf(f.Card)
+	}
 	var disk syscall.Statfs_t
 	if syscall.Statfs("/", &disk) == nil {
 		f.Disk, f.DiskFree = disk.Blocks*uint64(disk.Bsize), disk.Bavail*uint64(disk.Bsize)
 	}
 	return f
+}
+
+// outside is the network card of the default route.
+func outside(routes string) string {
+	for line := range strings.Lines(routes) {
+		if f := strings.Fields(line); len(f) > 7 && f[1] == "00000000" && f[7] == "00000000" && safeCard.MatchString(f[0]) {
+			return f[0]
+		}
+	}
+	return ""
+}
+
+func addressesOf(card string) []string {
+	out := []string{}
+	nic, err := net.InterfaceByName(card)
+	if err != nil {
+		return out
+	}
+	found, _ := nic.Addrs()
+	for _, a := range found {
+		if n, ok := a.(*net.IPNet); ok && n.IP.IsGlobalUnicast() && len(out) < 16 {
+			out = append(out, n.IP.String())
+		}
+	}
+	return out
+}
+
+// processorTime is what all processors did since the start: busy and altogether.
+func processorTime(stat string) (busy, all uint64) {
+	first, _, _ := strings.Cut(stat, "\n")
+	for i, text := range strings.Fields(first) {
+		if i == 0 || i > 8 { // "cpu", and guests, who are counted in "user" already
+			continue
+		}
+		all += number(text)
+		if i != 4 && i != 5 { // idle, waiting for the disk
+			busy += number(text)
+		}
+	}
+	return busy, all
 }
 
 func read(path string) string {

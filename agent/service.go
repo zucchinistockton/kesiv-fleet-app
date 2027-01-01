@@ -11,7 +11,7 @@ const unitFile = "/etc/systemd/system/kesiv-agent.service"
 // Root, because the sockets of Incus and LXD belong to root; everything else is taken away. It can
 // read the host and write only its own folder.
 const unit = `[Unit]
-Description=Kesiv Fleet agent (reads only)
+Description=Kesiv Fleet agent
 After=network-online.target
 Wants=network-online.target
 StartLimitIntervalSec=0

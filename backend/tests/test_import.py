@@ -40,7 +40,7 @@ async def test_import_example_file_twice(res, owner, example_yaml):
     assert s["contract"]["due_price"] == "18.66" and s["contract"]["next_due_on"] == "2027-11-27"
     assert (len(s["sources"]), len(s["evaluations"]), len(s["containers"])) == (2, 1, 1)
     box = s["containers"][0]  # grace runs after the end date, then it is frozen (issue #5)
-    assert box["expires_at"] == "2027-12-01T19:55:00+08:00"
+    assert box["expires_at"] == "2027-11-30T12:00:00+08:00"
     assert (box["grace_days"], box["freeze_days"], box["cycle"]) == (3, 7, "annual")
     assert [a["action"] for a in s["audit"]] == ["server.imported"]  # once, not twice
 
@@ -109,7 +109,7 @@ LATER = """servers:
     notes: changed in the file
     containers:
       - {name: c1, expires_at: 2028-01-01}
-      - {name: c2, expires_at: "2027-12-01T19:55:00+08:00", grace_days: 0}
+      - {name: c2, expires_at: "2027-11-30T12:00:00+08:00", grace_days: 0}
     sources:
       - {kind: review, url: https://example.com/a}
       - {kind: forum_post, title: Black Friday}
@@ -139,7 +139,7 @@ async def test_a_known_server_gets_only_what_it_lacks(res, owner):
     assert s["notes"] == "first"
     assert [c["expires_at"] for c in s["containers"]] == [
         "2027-11-28T15:40:00+08:00",
-        "2027-12-01T19:55:00+08:00",
+        "2027-11-30T12:00:00+08:00",
     ]
     assert (len(s["sources"]), len(s["evaluations"])) == (2, 1)
     done = [a["action"] for a in s["audit"]]
@@ -156,7 +156,7 @@ async def test_a_container_twice_in_the_file_is_an_error(res, owner):
 
 # ---------------------------------------------------------------- lifecycle.json of a host
 def windows(entries: dict[str, dict]) -> dict[str, tuple[int, int, str]]:
-    base = {"expires_at": "2027-12-01T19:55:00+08:00"}
+    base = {"expires_at": "2027-11-30T12:00:00+08:00"}
     data = {"containers": {k: base | v for k, v in entries.items()}}
     assert lifecycle.is_lifecycle(data)
     return {
@@ -186,7 +186,7 @@ async def test_lifecycle_file_of_a_host(res, owner):
     text = json.dumps(
         {
             "containers": {
-                "c1": {"expires_at": "2027-12-01T19:55:00+08:00", "expiry_grace_days": 3,
+                "c1": {"expires_at": "2027-11-30T12:00:00+08:00", "expiry_grace_days": 3,
                        "grace_days": 7, "auto_destroy": True, "state": "active", "note": "yearly"},
                 "c4": {"expires_at": "2026-12-28T23:40:00+08:00", "grace_days": 7,
                        "auto_destroy": False, "cleanup_paths": []},
@@ -202,7 +202,7 @@ async def test_lifecycle_file_of_a_host(res, owner):
     ]
     first, second = (x["container"] for x in preview)
     assert (first["expires_at"], first["grace_days"], first["freeze_days"]) == (
-        "2027-12-01T19:55:00+08:00", 3, 7)  # fmt: skip
+        "2027-11-30T12:00:00+08:00", 3, 7)  # fmt: skip
     assert (second["grace_days"], second["auto_destroy"]) == (0, False)
     await send(owner, text, server_id=sid)
     assert {x["result"] for x in await send(owner, text, server_id=sid)} == {"exists"}

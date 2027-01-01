@@ -21,7 +21,7 @@ from app.core.config import Settings
 from app.core.deps import DB, Me, MeStepUp, Res
 from app.core.errors import Conflict, NotFound
 from app.core.vault import Vault
-from app.models import CertificateRequest, Container, Node, NodeEnrolment, Server
+from app.models import CertificateRequest, Container, Node, NodeEnrolment, Server, ServerDay
 from app.modules import containers, prefs, reality, secrets
 from app.modules.fleet import View
 from app.schemas import ContainerIn
@@ -83,8 +83,23 @@ async def listing(_: Me, db: DB) -> list[dict[str, Any]]:
     stmt = select(Node, Server.alias).join(Server, Server.id == Node.server_id)
     rows = (await db.execute(stmt.order_by(Server.alias))).all()
     keys = ("id", "server_id", "agent_version", "last_seen_at", "cert_until")
-    return [{**{k: getattr(n, k) for k in keys}, "server": a, "state": state(n, now)}
+    few = ("cpu", "memory", "memory_free", "disk", "disk_free")
+    return [{**{k: getattr(n, k) for k in keys}, "server": a, "state": state(n, now),
+             "load": {k: n.facts.get(k) for k in few} if n.facts else None}
             for n, a in rows]  # fmt: skip
+
+
+async def traffic(db: AsyncSession, server_id: uuid.UUID, today: dt.date) -> dict[str, Any]:
+    """Through the server's card, as counted since the agent came."""
+    first = today.replace(day=1)
+    stmt = select(ServerDay).where(ServerDay.server_id == server_id, ServerDay.day >= first)
+    days = (await db.scalars(stmt.order_by(ServerDay.day))).all()
+    add = lambda rows: {"rx": sum(d.rx for d in rows), "tx": sum(d.tx for d in rows)}  # noqa: E731
+    return {
+        "today": add([d for d in days if d.day == today]),
+        "month": add(days),
+        "since": days[0].day if days else None,
+    }
 
 
 @router.get("/servers/{server_id}/node")
@@ -98,12 +113,13 @@ async def detail(server_id: uuid.UUID, _: Me, db: DB, res: Res) -> dict[str, Any
     view = await View.load(db)
     stmt = select(Container).where(Container.server_id == server_id)
     records = [view.container(c) for c in await db.scalars(stmt)]
-    keys = ("id", "agent_version", "last_seen_at", "cert_until", "facts")
+    keys = ("id", "agent_version", "last_seen_at", "cert_until", "facts", "usage")
     now = dt.datetime.now(dt.UTC)
     out["node"] = {
         **{k: getattr(node, k) for k in keys},
         "state": state(node, now),
         "containers": reality.compare(records, node.observed) if node.observed else [],
+        "traffic": await traffic(db, server_id, view.today),
     }
     return out
 

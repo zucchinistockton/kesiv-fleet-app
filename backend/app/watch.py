@@ -15,7 +15,7 @@ from app.core.audit import SYSTEM, audit
 from app.core.deps import Resources
 from app.core.errors import Upstream
 from app.models import CertificateRequest, Node, Server
-from app.modules import abuse, nodes, prefs, secrets, telegram
+from app.modules import abuse, nodes, orders, prefs, secrets, telegram
 
 log = logging.getLogger("app.watch")
 EVERY_S = 3
@@ -91,7 +91,7 @@ async def silent(res: Resources, db: AsyncSession, now: dt.datetime) -> int:
 async def once(res: Resources, now: dt.datetime, *, slow: bool) -> None:
     steps = [sign]
     if slow:
-        steps += [silent, urgent, observe]
+        steps += [silent, urgent, observe, orders.follow]
     for step in steps:
         try:
             async with res.db() as db:

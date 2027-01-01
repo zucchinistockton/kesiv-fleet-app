@@ -3,6 +3,7 @@ process can open it; the process that nodes talk to cannot sign anything."""
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import uuid
 from dataclasses import dataclass
@@ -85,6 +86,14 @@ def fingerprint(pem: str) -> str:
 def new_request(key: ec.EllipticCurvePrivateKey, name: str) -> str:
     csr = x509.CertificateSigningRequestBuilder().subject_name(_name(name))
     return csr.sign(key, hashes.SHA256()).public_bytes(serialization.Encoding.PEM).decode()
+
+
+def sign_order(authority: str, text: str) -> str:
+    """The prefix keeps this apart from certificates, which the same key signs."""
+    key = serialization.load_pem_private_key(authority.encode(), None)
+    assert isinstance(key, ec.EllipticCurvePrivateKey)
+    data = f"kesiv-order-v1\n{text}".encode()
+    return base64.b64encode(key.sign(data, ec.ECDSA(hashes.SHA256()))).decode()
 
 
 def sign(authority: str, csr_pem: str, node: uuid.UUID | None, now: dt.datetime) -> Signed:

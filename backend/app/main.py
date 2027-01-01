@@ -30,7 +30,9 @@ from app.modules import (
     containers,
     contracts,
     importer,
+    instances,
     nodes,
+    orders,
     registry,
     secrets,
     settings,
@@ -83,7 +85,7 @@ def create_api(s: Settings) -> FastAPI:
 
     api = APIRouter(prefix="/api/v1")
     for module in (auth, registry, containers, contracts, secrets, settings, importer, abuse,
-                   nodes):  # fmt: skip
+                   nodes, instances, orders):  # fmt: skip
         api.include_router(module.router)
 
     @api.get("/health")
@@ -121,7 +123,8 @@ def console(app: FastAPI, root: Path) -> None:
 def wrap(api: FastAPI, s: Settings) -> ASGIApp:
     """Middlewares go around FastAPI, so even its 500 page carries the security headers."""
     guarded = TrustedHostMiddleware(api, allowed_hosts=s.hosts, www_redirect=False)
-    return CoreMiddleware(guarded, s.trusted_networks)  # type: ignore[arg-type]
+    secure = s.public_url if s.cookie_secure else None
+    return CoreMiddleware(guarded, s.trusted_networks, secure)  # type: ignore[arg-type]
 
 
 def create_app() -> ASGIApp:

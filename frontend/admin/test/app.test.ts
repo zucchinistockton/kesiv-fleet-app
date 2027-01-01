@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { createI18n } from 'vue-i18n'
 import { filterServers } from '../src/filter'
-import { clock, isLifecycle, money, randomPassword, specs, sshCommand, topParts } from '../src/format'
+import { bytes, clock, containerSsh, duration, endpoint, isLifecycle, money, parsePorts, randomPassword, specs, sshCommand, topParts } from '../src/format'
 import en from '../src/i18n/en'
 import zh from '../src/i18n/zh-CN'
 import type { Server } from '../src/types'
@@ -52,6 +52,28 @@ describe('server list', () => {
 })
 
 describe('formatting', () => {
+  it('shows bytes and time in short', () => {
+    expect([0, 1023, 1536, 210 * 1024 ** 2, 20 * 1024 ** 3].map(bytes)).toEqual(['0\u00a0B', '1023\u00a0B', '1.5\u00a0KB', '210\u00a0MB', '20\u00a0GB'])
+    expect(duration(3 * 86400 + 4 * 3600 + 59, 'en')).toBe('3 days 4 hr')
+    expect(duration(20, 'en')).toBe('0 min')
+  })
+  it('reads many port rules at once', () => {
+    const { rules, wrong } = parsePorts('tcp 20080 80 web page\nboth,20090\n\n30000-30009\nUDP\t5000\t53\nhello\ntcp 70000 1')
+    expect(rules.map((r) => `${r.protocol} ${r.external} ${r.internal} ${r.note}`.trim())).toEqual([
+      'tcp 20080 80 web page', 'tcp 20090 20090', 'udp 20090 20090', 'tcp 30000-30009 30000-30009', 'udp 5000 53',
+    ])
+    expect(wrong).toEqual(['hello', 'tcp 70000 1'])
+  })
+  it('finds the way into a container', () => {
+    const ports = [
+      { protocol: 'udp', listen: '203.0.113.5:20001', connect: '10.0.0.5:22' },
+      { protocol: 'tcp', listen: '0.0.0.0:20123', connect: '10.0.0.5:22' },
+    ]
+    expect(containerSsh(ports, ['203.0.113.5'])).toBe('ssh -p 20123 root@203.0.113.5')
+    expect(containerSsh([{ ...ports[1]!, listen: '[2001:db8::1]:2200' }], [])).toBe('ssh -p 2200 root@2001:db8::1')
+    expect(containerSsh(ports.slice(0, 1), ['203.0.113.5'])).toBeNull()
+    expect(endpoint('0.0.0.0:30000-30019').port).toBe('30000-30019')
+  })
   it('shows money in its currency', () => {
     expect(money('18.66', 'USD', 'en')).toBe('$18.66')
     expect(money('980', 'JPY', 'en')).toBe('¥980')

@@ -15,7 +15,7 @@ import (
 )
 
 // A driver reads one container runtime. The rest of the agent does not know which one it is.
-// Methods that change something come with issue 15; this interface has none.
+// What changes something is in change.go, and reached only through a signed order.
 type driver interface {
 	facts(ctx context.Context) (runtimeFacts, error)
 	list(ctx context.Context) ([]container, error)
@@ -32,6 +32,7 @@ type portRule struct {
 	Listen   string `json:"listen"`
 	Connect  string `json:"connect"`
 	NAT      bool   `json:"nat"`
+	Note     string `json:"note"`
 }
 
 type limits struct {
@@ -55,11 +56,13 @@ type container struct {
 	Limits    limits     `json:"limits"`
 	Ports     []portRule `json:"ports"`
 	Secrets   []string   `json:"secrets"`
+	Managed   bool       `json:"managed"` // may the console change it?
 
 	// For measuring; not sent.
 	cards    []string // the host's end of its network cards
 	assigned []string // addresses that the runtime gives it
 	disk     *float64 // percent of its limit
+	now      taken
 }
 
 // Where the runtimes put their socket. A host can have both, one of them often empty.
@@ -85,22 +88,42 @@ type lxc struct {
 	http *http.Client
 }
 
+// Incus and LXD take the next connection only after the first byte of the one before. A connection
+// that says nothing therefore stops the whole runtime, for everybody. Go keeps such spare
+// connections for reuse, so nothing is kept here: one connection for one question, closed at once,
+// and dead after patience whatever happens.
+const patience = 20 * time.Second
+
 func newLXC(kind, socket string) *lxc {
 	dial := func(ctx context.Context, _, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		if err != nil {
+			return nil, err
+		}
+		time.AfterFunc(patience, func() { conn.Close() })
+		return conn, nil
 	}
-	return &lxc{kind, &http.Client{Timeout: 20 * time.Second, Transport: &http.Transport{DialContext: dial}}}
+	return &lxc{kind, &http.Client{
+		Timeout:   patience,
+		Transport: &http.Transport{DialContext: dial, DisableKeepAlives: true},
+	}}
 }
 
-// get is the only way to the runtime, and it can only ask.
+// get only asks.
 func (l *lxc) get(ctx context.Context, path string, into any) error {
+	_, err := l.getTagged(ctx, path, into)
+	return err
+}
+
+// getTagged also returns the version of what it read, for a change that must not overwrite another.
+func (l *lxc) getTagged(ctx context.Context, path string, into any) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+l.kind+path, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	res, err := l.http.Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer res.Body.Close()
 	var envelope struct {
@@ -108,12 +131,12 @@ func (l *lxc) get(ctx context.Context, path string, into any) error {
 		Error    string          `json:"error"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 64<<20)).Decode(&envelope); err != nil {
-		return err
+		return "", err
 	}
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: %s", path, envelope.Error)
+		return "", fmt.Errorf("%s: %s", path, envelope.Error)
 	}
-	return json.Unmarshal(envelope.Metadata, into)
+	return res.Header.Get("ETag"), json.Unmarshal(envelope.Metadata, into)
 }
 
 func (l *lxc) facts(ctx context.Context) (runtimeFacts, error) {
@@ -123,7 +146,7 @@ func (l *lxc) facts(ctx context.Context) (runtimeFacts, error) {
 		} `json:"environment"`
 	}
 	err := l.get(ctx, "/1.0", &server)
-	return runtimeFacts{Kind: l.kind, Version: server.Environment.ServerVersion}, err
+	return runtimeFacts{Kind: l.kind, Version: server.Environment.ServerVersion, Changes: l.kind == "incus"}, err
 }
 
 type device map[string]string
@@ -136,7 +159,9 @@ type instance struct {
 	ExpandedConfig  map[string]string `json:"expanded_config"`
 	ExpandedDevices map[string]device `json:"expanded_devices"`
 	State           *struct {
-		Disk map[string]struct {
+		Processes int64      `json:"processes"`
+		StartedAt *time.Time `json:"started_at"`
+		Disk      map[string]struct {
 			Usage int64 `json:"usage"`
 			Total int64 `json:"total"`
 		} `json:"disk"`
@@ -219,13 +244,18 @@ func (l *lxc) describe(i instance) container {
 			protocol, listen, _ := strings.Cut(d["listen"], ":")
 			_, connect, _ := strings.Cut(d["connect"], ":")
 			if len(c.Ports) < 300 {
-				c.Ports = append(c.Ports, portRule{protocol, short(listen), short(connect), d["nat"] == "true"})
+				c.Ports = append(c.Ports, portRule{protocol, short(listen), short(connect), d["nat"] == "true", short(d["user.note"])})
 			}
 		}
 	}
 	slices.SortFunc(c.Ports, func(a, b portRule) int { return strings.Compare(a.Protocol+a.Listen, b.Protocol+b.Listen) })
 	if i.State != nil {
-		if d := i.State.Disk["root"]; d.Total > 0 && d.Usage > 0 {
+		d := i.State.Disk["root"]
+		c.now = taken{Disk: max(0, d.Usage), DiskLimit: max(0, d.Total), Processes: max(0, i.State.Processes)}
+		if at := i.State.StartedAt; at != nil && at.Year() > 2000 {
+			c.now.StartedAt = at
+		}
+		if d.Total > 0 && d.Usage > 0 {
 			c.disk = percent(float64(d.Usage), float64(d.Total))
 		}
 		for name, n := range i.State.Network {

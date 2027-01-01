@@ -38,6 +38,8 @@ type client struct {
 	address string
 	http    *http.Client
 	leaf    *x509.Certificate
+	// The console's authority, pinned at the connection of this server.
+	authority *x509.Certificate
 }
 
 type token struct{ id, secret, pin string }
@@ -171,10 +173,16 @@ func openClient(dir string) (*client, error) {
 	if err != nil {
 		return nil, err
 	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(ca) {
+	block, _ := pem.Decode(ca)
+	if block == nil {
 		return nil, errors.New("authority.pem holds no certificate")
 	}
+	authority, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		return nil, err
+	}
+	roots := x509.NewCertPool()
+	roots.AddCert(authority)
 	leaf, err := x509.ParseCertificate(identity.Certificate[0])
 	if err != nil {
 		return nil, err
@@ -183,7 +191,7 @@ func openClient(dir string) (*client, error) {
 		MinVersion: tls.VersionTLS13, RootCAs: roots, ServerName: controllerName,
 		Certificates: []tls.Certificate{identity},
 	}
-	return &client{dir: dir, address: strings.TrimSpace(string(address)), leaf: leaf, http: &http.Client{
+	return &client{dir: dir, address: strings.TrimSpace(string(address)), leaf: leaf, authority: authority, http: &http.Client{
 		Timeout: 30 * time.Second,
 		// A few connections to this port are known to get lost: a new one each minute is cheap.
 		Transport: &http.Transport{TLSClientConfig: config, DisableKeepAlives: true},

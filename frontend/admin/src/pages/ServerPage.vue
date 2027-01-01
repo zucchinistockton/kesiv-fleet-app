@@ -93,6 +93,8 @@ const blankRun: Omit<Evaluation, 'id'> = { tool: '', run_on: null, summary: null
 
       <div class="columns">
         <div class="col">
+          <NodePanel v-if="live" :server-id="s.id" :name="s.alias" :quota-gb="s.traffic_quota_gb" @changed="reload" />
+
           <section class="panel">
             <header><h2>{{ t('server.connect') }}</h2></header>
             <div class="body">
@@ -121,7 +123,7 @@ const blankRun: Omit<Evaluation, 'id'> = { tool: '', run_on: null, summary: null
 
           <RecordPanel path="containers" :server-id="s.id" :rows="s.containers" :blank="blankBox" :name-of="(c) => c.name" :note="t('containers.note')" :to-form="boxForm" @changed="reload">
             <template #row="{ row }">
-              <strong>{{ row.name }}</strong> <span class="muted">{{ row.role }}</span>
+              <router-link :to="`/servers/${s.id}/containers/${encodeURIComponent(row.name)}`"><strong>{{ row.name }}</strong></router-link> <span class="muted">{{ row.role }}</span>
               <div v-if="row.customer" class="small">{{ t('containers.customer') }}: {{ row.customer }}</div>
               <DueText v-if="row.expires_at" :date="clock(row.expires_at)" :days="row.days_left" :note="row.state === 'active' ? '' : t(`containers.state.${row.state}`)" />
               <div v-if="row.state === 'grace' && row.frozen_from" class="small">{{ t('containers.frozenFrom', { at: clock(row.frozen_from) }) }}</div>
@@ -212,9 +214,7 @@ const blankRun: Omit<Evaluation, 'id'> = { tool: '', run_on: null, summary: null
             </template>
           </RecordPanel>
 
-          <NodePanel v-if="live" :server-id="s.id" :name="s.alias" @changed="reload" />
-
-          <section v-if="s.audit.length" class="panel">
+                    <section v-if="s.audit.length" class="panel">
             <header><h2>{{ t('server.changes') }}</h2></header>
             <ul class="items">
               <li v-for="a in s.audit" :key="a.id">

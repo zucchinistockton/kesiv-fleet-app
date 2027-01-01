@@ -73,6 +73,7 @@ jobs:
           sudo apt-get -qy install --no-install-recommends incus dnsmasq-base >/dev/null
           sudo incus admin init --minimal
           sudo incus launch -q images:alpine/edge ct-1 -c limits.memory=128MiB
+          sudo incus launch -q images:alpine/edge ct-orders
           sudo iptables -P FORWARD ACCEPT # Docker on the runner drops what containers send
           # Test scans go to this range and end here; no packet leaves the runner.
           sudo ip link add scan0 type dummy
@@ -84,7 +85,7 @@ jobs:
           test -z "$(gofmt -l .)"
           go vet ./...
           go test -c -race -o /tmp/agent.test .
-          sudo KESIV_REAL_RUNTIME=1 KESIV_SCAN_FROM=ct-1 /tmp/agent.test
+          sudo KESIV_REAL_RUNTIME=1 KESIV_SCAN_FROM=ct-1 KESIV_CHANGE=ct-orders /tmp/agent.test
       - run: deploy/build.sh
       - name: Install the release here and test it, including the loss of the server
         run: |
