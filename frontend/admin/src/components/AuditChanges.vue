@@ -3,7 +3,7 @@ import { computed } from 'vue'
 import type { AuditEntry } from '../types'
 
 /** "city: – → Los Angeles", one line per field that changed; empty fields of a new record are left out. */
-const props = defineProps<{ entry: AuditEntry }>()
+const props = defineProps<{ entry: Pick<AuditEntry, 'before' | 'after'> }>()
 const show = (v: unknown) => (v === null || v === undefined || v === '' ? '–' : typeof v === 'object' ? JSON.stringify(v) : String(v))
 const lines = computed(() => {
   const { before, after } = props.entry

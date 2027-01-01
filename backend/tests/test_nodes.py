@@ -375,3 +375,45 @@ async def test_a_runtime_that_does_not_answer_hides_nothing(res, owner, door):
     await a.send(report())  # an honest empty list still counts
     (c1,) = (await look(owner, sid))["containers"]
     assert c1["differences"] == ["not_there"]
+
+
+async def test_use_and_traffic_are_shown(res, owner, door, root):
+    sid = await make_server(owner, "la-1", ips=[{"ip": "198.51.100.10"}])
+    await add(owner, sid, "c1")
+    a = await door(sid)
+    await a.enrol(res)
+    use = {"cpu": 12.5, "cores": 2, "memory": 300, "memory_limit": 1000, "disk": 7, "disk_limit": 9}
+
+    def at(rx, tx, boot="one", **more):
+        facts = {**FACTS, "card": "eth0", "addresses": ["198.51.100.10"], "cpu": 3,
+                 "boot_id": boot, "rx": rx, "tx": tx}  # fmt: skip
+        return report(seen("c1", limits={"cpu": "2"}), seen("new"), usage={"c1": use},
+                      samples={"c1": [{"minute": NOW.isoformat(), "rx": 5, "tx": 6}]},
+                      **more) | {"facts": facts}  # fmt: skip
+
+    for body in (at(10**9, 10**9), at(10**9 + 70, 10**9 + 7), at(30, 3, "two"), at(31, 4, "two")):
+        assert (await a.send(body)).status_code == 200
+    node = await look(owner, sid)
+    day = {"rx": 70 + 30 + 1, "tx": 7 + 3 + 1}  # the first report only says where to begin
+    assert node["traffic"]["today"] == node["traffic"]["month"] == day
+    assert node["usage"]["c1"]["memory"] == 300
+    assert (await owner.get("/nodes")).json()[0]["load"]["cpu"] == 3
+
+    c = (await owner.get(f"/servers/{sid}/instances/c1")).json()
+    assert c["server"]["ips"] == ["198.51.100.10"] and c["node"]["state"] == "online"
+    assert c["usage"]["cpu"] == 12.5 and c["record"]["name"] == c["seen"]["name"] == "c1"
+    assert c["traffic"]["day"] == c["traffic"]["week"] == {"rx": 5, "tx": 6}
+    assert [e["kind"] for e in c["events"]] == ["created"]
+    c = (await owner.get(f"/servers/{sid}/instances/new")).json()
+    assert c["record"] is c["usage"] is c["traffic"] is None and c["seen"]
+    assert (await owner.get(f"/servers/{sid}/instances/nobody")).status_code == 404
+    # The runtime does not answer: the last numbers stay, like the containers.
+    await a.send(at(31, 4, "two", missed=True) | {"usage": {}, "containers": []})
+    assert (await look(owner, sid))["usage"]["c1"]["memory"] == 300
+
+
+async def test_a_container_that_nobody_watches_has_a_page_too(owner):
+    sid = await make_server(owner)
+    await add(owner, sid, "c1")
+    c = (await owner.get(f"/servers/{sid}/instances/c1")).json()
+    assert c["node"] is None and c["seen"] is None and c["differences"] == []

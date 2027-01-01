@@ -30,6 +30,7 @@ from app.modules import (
     containers,
     contracts,
     importer,
+    instances,
     nodes,
     registry,
     secrets,
@@ -83,7 +84,7 @@ def create_api(s: Settings) -> FastAPI:
 
     api = APIRouter(prefix="/api/v1")
     for module in (auth, registry, containers, contracts, secrets, settings, importer, abuse,
-                   nodes):  # fmt: skip
+                   nodes, instances):  # fmt: skip
         api.include_router(module.router)
 
     @api.get("/health")

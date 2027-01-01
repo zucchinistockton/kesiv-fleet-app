@@ -60,6 +60,7 @@ type container struct {
 	cards    []string // the host's end of its network cards
 	assigned []string // addresses that the runtime gives it
 	disk     *float64 // percent of its limit
+	now      taken
 }
 
 // Where the runtimes put their socket. A host can have both, one of them often empty.
@@ -150,7 +151,9 @@ type instance struct {
 	ExpandedConfig  map[string]string `json:"expanded_config"`
 	ExpandedDevices map[string]device `json:"expanded_devices"`
 	State           *struct {
-		Disk map[string]struct {
+		Processes int64      `json:"processes"`
+		StartedAt *time.Time `json:"started_at"`
+		Disk      map[string]struct {
 			Usage int64 `json:"usage"`
 			Total int64 `json:"total"`
 		} `json:"disk"`
@@ -239,7 +242,12 @@ func (l *lxc) describe(i instance) container {
 	}
 	slices.SortFunc(c.Ports, func(a, b portRule) int { return strings.Compare(a.Protocol+a.Listen, b.Protocol+b.Listen) })
 	if i.State != nil {
-		if d := i.State.Disk["root"]; d.Total > 0 && d.Usage > 0 {
+		d := i.State.Disk["root"]
+		c.now = taken{Disk: max(0, d.Usage), DiskLimit: max(0, d.Total), Processes: max(0, i.State.Processes)}
+		if at := i.State.StartedAt; at != nil && at.Year() > 2000 {
+			c.now.StartedAt = at
+		}
+		if d.Total > 0 && d.Usage > 0 {
 			c.disk = percent(float64(d.Usage), float64(d.Total))
 		}
 		for name, n := range i.State.Network {

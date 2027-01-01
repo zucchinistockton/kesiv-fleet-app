@@ -19,6 +19,21 @@ type counters struct {
 	cpu, oom, rx, tx, txPackets uint64
 }
 
+// taken is what a container takes right now, for the eye. The rules for abuse look at samples.
+type taken struct {
+	StartedAt   *time.Time `json:"started_at"`
+	CPU         *float64   `json:"cpu"` // percent of its cores in the last minute
+	Cores       float64    `json:"cores"`
+	Memory      uint64     `json:"memory"` // bytes
+	MemoryLimit uint64     `json:"memory_limit"`
+	Disk        int64      `json:"disk"`
+	DiskLimit   int64      `json:"disk_limit"`
+	Processes   int64      `json:"processes"`
+	Rx          uint64     `json:"rx"` // bytes since its start
+	Tx          uint64     `json:"tx"`
+	Connections int        `json:"connections"` // new ones in the last minute
+}
+
 type sample struct {
 	Minute      time.Time   `json:"minute"`
 	CPU         *float64    `json:"cpu"`
@@ -36,9 +51,9 @@ type sample struct {
 }
 
 // measure reads the files of one container on the host's side, where the container cannot write.
-func measure(c container, now time.Time) (counters, *float64) {
+func measure(c container, now time.Time) (n counters, used, limit uint64) {
 	group := filepath.Join(cgroups, "lxc.payload."+c.Name)
-	n := counters{at: now, cpu: number(field(read(filepath.Join(group, "cpu.stat")), "usage_usec ")),
+	n = counters{at: now, cpu: number(field(read(filepath.Join(group, "cpu.stat")), "usage_usec ")),
 		oom: number(field(read(filepath.Join(group, "memory.events")), "oom_kill "))}
 	for _, card := range c.cards {
 		statistics := filepath.Join(cards, card, "statistics")
@@ -47,24 +62,23 @@ func measure(c container, now time.Time) (counters, *float64) {
 		n.txPackets += number(read(filepath.Join(statistics, "rx_packets")))
 		n.rx += number(read(filepath.Join(statistics, "tx_bytes")))
 	}
-	return n, memoryPercent(group)
+	used, limit = memoryOf(group)
+	return n, used, limit
 }
 
-// memoryPercent leaves out the file cache: the kernel gives it back when it is needed, so a
+// memoryOf leaves out the file cache: the kernel gives it back when it is needed, so a
 // container that copies big files is not "full".
-func memoryPercent(group string) *float64 {
-	used, stat := number(read(filepath.Join(group, "memory.current"))), read(filepath.Join(group, "memory.stat"))
-	if used == 0 {
-		return nil
-	}
+func memoryOf(group string) (used, limit uint64) {
+	used = number(read(filepath.Join(group, "memory.current")))
+	stat := read(filepath.Join(group, "memory.stat"))
 	if cache, shared := number(field(stat, "file ")), number(field(stat, "shmem ")); cache > shared {
 		used -= min(used, cache-shared)
 	}
-	limit := number(read(filepath.Join(group, "memory.max"))) // "max" becomes 0
+	limit = number(read(filepath.Join(group, "memory.max"))) // "max" becomes 0
 	if limit == 0 {
 		limit = uint64(kilobytes(read("/proc/meminfo"), "MemTotal:"))
 	}
-	return percent(float64(used), float64(limit))
+	return used, limit
 }
 
 // cores is what the container may use: its processors, or less if it has a hard allowance.
@@ -118,6 +132,9 @@ type sampler struct {
 	last    map[string]counters
 	done    int64 // the newest minute that was handed out
 	waiting map[string][]sample
+	usage   map[string]taken
+	busy    uint64 // processor time of the server
+	all     uint64
 }
 
 const (
@@ -146,26 +163,38 @@ func (s *sampler) collect(r *report, now time.Time) {
 		seen = s.watch.take(minute)
 		s.done = minute
 	}
-	running := map[string]counters{}
+	busy, all := processorTime(read("/proc/stat"))
+	if s.all > 0 && all > s.all {
+		r.Facts.CPU = percent(float64(grown(s.busy, busy)), float64(all-s.all))
+	}
+	s.busy, s.all = busy, all
+	running, usage := map[string]counters{}, map[string]taken{}
 	for _, c := range r.Containers {
 		if c.State != "running" {
 			continue
 		}
 		before, known := s.last[c.Name]
 		if known && !fresh {
-			running[c.Name] = before
+			running[c.Name], usage[c.Name] = before, s.usage[c.Name]
 			continue
 		}
-		n, memory := measure(c, now)
+		n, used, limit := measure(c, now)
 		running[c.Name] = n
+		one, u := sample{}, c.now
+		u.Cores, u.Memory, u.MemoryLimit, u.Rx, u.Tx = cores(c.Name), used, limit, n.rx, n.tx
+		usage[c.Name] = u
 		if !fresh {
 			continue
 		}
-		one := sample{Minute: time.Unix(minute*60, 0).UTC(), Memory: memory, Disk: c.disk,
+		var memory *float64
+		if used > 0 {
+			memory = percent(float64(used), float64(limit))
+		}
+		one = sample{Minute: time.Unix(minute*60, 0).UTC(), Memory: memory, Disk: c.disk,
 			Ports: []portUse{}, Targets: []targetUse{}}
 		if known {
 			elapsed := now.Sub(before.at)
-			one.CPU = percent(float64(grown(before.cpu, n.cpu)), float64(elapsed.Microseconds())*cores(c.Name))
+			one.CPU = percent(float64(grown(before.cpu, n.cpu)), float64(elapsed.Microseconds())*u.Cores)
 			one.OOMKills = grown(before.oom, n.oom)
 			one.Rx, one.Tx = grown(before.rx, n.rx), grown(before.tx, n.tx)
 			if elapsed < 90*time.Second { // after a pause the packets of many minutes look like a flood
@@ -176,12 +205,14 @@ func (s *sampler) collect(r *report, now time.Time) {
 			one.Connections, one.SMTP, one.Submission = b.connections, b.smtp, b.submission
 			one.Ports, one.Targets = b.summary()
 		}
+		u.CPU, u.Connections = one.CPU, one.Connections
+		usage[c.Name] = u
 		list := append(s.waiting[c.Name], one)
 		s.waiting[c.Name] = list[max(0, len(list)-keepMinutes):]
 	}
-	s.last = running
+	s.last, s.usage = running, usage
 	s.shorten(keepTotal)
-	r.Samples = s.waiting
+	r.Samples, r.Usage = s.waiting, usage
 }
 
 // shorten drops the oldest samples until at most n are left.

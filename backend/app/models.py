@@ -393,6 +393,19 @@ class Node(Stamped, Base):
     agent_version: Mapped[str | None]
     facts: Mapped[dict[str, Any] | None]
     observed: Mapped[dict[str, Any] | None]  # {"containers": [...], "guard": {...}}
+    usage: Mapped[dict[str, Any] | None]  # what each running container takes, by name
+
+
+class ServerDay(Base):
+    """What went through the network card of a server in one day of the owner's time zone."""
+
+    __tablename__ = "server_days"
+    server_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("servers.id", ondelete="CASCADE"), primary_key=True
+    )
+    day: Mapped[dt.date] = mapped_column(primary_key=True)
+    rx: Mapped[int] = mapped_column(BigInteger)
+    tx: Mapped[int] = mapped_column(BigInteger)
 
 
 class NodeEnrolment(Base):
