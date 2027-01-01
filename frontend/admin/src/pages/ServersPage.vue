@@ -11,14 +11,17 @@ import StatusTag from '../components/StatusTag.vue'
 import { filterServers, type Filters } from '../filter'
 import { money, place, specs } from '../format'
 import { locale } from '../i18n'
-import { STATUSES, type Server } from '../types'
+import { STATUSES, type NodeLine, type Server } from '../types'
 import { useLoad } from '../ui'
 
 const { t } = useI18n()
 const route = useRoute()
 const router = useRouter()
 const { data, failed, reload } = useLoad(() => api.get<{ currency: string; items: Server[] }>('/servers'))
+const { data: nodes } = useLoad(() => api.get<NodeLine[]>('/nodes'))
 const adding = ref(false)
+const node = (s: Server) => nodes.value?.find((n) => n.server_id === s.id && n.state !== 'revoked')
+const used = (whole: number, free: number) => (whole ? `${Math.round(((whole - free) / whole) * 100)} %` : '–')
 
 // Filters live in the address, so "back" and bookmarks keep them.
 const field = (name: keyof Filters, fallback = '') =>
@@ -83,6 +86,14 @@ const open = (s: Server) => router.push(`/servers/${s.id}`)
             <template #default="{ row }">{{ row.provider?.name ?? '–' }}<div class="muted small">{{ place(row as Server) }}</div></template>
           </el-table-column>
           <el-table-column :label="t('servers.ip')" min-width="140"><template #default="{ row }"><span class="mono">{{ row.ips[0]?.ip ?? '–' }}</span></template></el-table-column>
+          <el-table-column :label="t('use.now')" min-width="150">
+            <template #default="{ row }">
+              <template v-for="n in [node(row as Server)]" :key="row.id">
+                <span v-if="n?.state === 'online' && n.load" class="num small">CPU {{ n.load.cpu ?? '–' }} %<br />{{ t('use.memory') }} {{ used(n.load.memory, n.load.memory_free) }}<br />{{ t('use.disk') }} {{ used(n.load.disk, n.load.disk_free) }}</span>
+                <span v-else class="muted small">{{ n ? t(`node.states.${n.state}`) : '–' }}</span>
+              </template>
+            </template>
+          </el-table-column>
           <el-table-column :label="t('servers.specs')" min-width="178"><template #default="{ row }"><span class="num">{{ specs(row as Server) || '–' }}</span></template></el-table-column>
           <el-table-column :label="t('servers.tags')" min-width="120">
             <template #default="{ row }"><span class="muted small">{{ [...row.role_tags, ...row.route_tags].join(', ') }}</span></template>

@@ -2,13 +2,14 @@
 import { computed, onBeforeUnmount, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../api'
-import { clock, dateTime } from '../format'
+import { bytes, clock, dateTime, duration } from '../format'
 import { locale } from '../i18n'
 import type { NodeDetail, NodeDifference } from '../types'
 import { confirm, copy, toast, useAction, useLoad } from '../ui'
+import UseBars from './UseBars.vue'
 
 /** What the agent on this server sees, next to what is on record. It reads only. */
-const props = defineProps<{ serverId: string; name: string }>()
+const props = defineProps<{ serverId: string; name: string; quotaGb: number | null }>()
 const emit = defineEmits<{ changed: [] }>()
 const { t } = useI18n()
 const { busy, run } = useAction()
@@ -51,7 +52,38 @@ const has = (c: Row, ...codes: NodeDifference[]) => c.differences.some((d) => co
 const unrecorded = computed(() => node.value?.containers.filter((c) => has(c, 'not_recorded')).map((c) => c.name) ?? [])
 const days = (since: string) => Math.floor((Date.now() - Date.parse(since)) / 86400000)
 
-const free = (part: number, whole: number) => (whole ? `${Math.round((part / whole) * 100)} %` : '–')
+const share = (used: number, whole: number) => (whole ? (used / whole) * 100 : null)
+const pair = (used: number, whole: number) => `${bytes(used)} / ${bytes(whole)}`
+const bars = computed(() => {
+  const n = node.value
+  if (!n?.facts) return []
+  const f = n.facts
+  const month = n.traffic.month.rx + n.traffic.month.tx
+  const quota = (props.quotaGb ?? 0) * 1024 ** 3
+  return [
+    { label: t('use.cpu'), share: f.cpu, text: `${f.cpu === null ? '–' : `${f.cpu} %`} · ${t('use.cores', f.cpus)}` },
+    { label: t('use.memory'), share: share(f.memory - f.memory_free, f.memory), text: pair(f.memory - f.memory_free, f.memory) },
+    { label: t('use.disk'), share: share(f.disk - f.disk_free, f.disk), text: pair(f.disk - f.disk_free, f.disk) },
+    ...(f.swap ? [{ label: t('use.swap'), share: share(f.swap - f.swap_free, f.swap), text: pair(f.swap - f.swap_free, f.swap) }] : []),
+    { label: t('use.today'), share: null, text: `↓ ${bytes(n.traffic.today.rx)} ↑ ${bytes(n.traffic.today.tx)}` },
+    { label: t('use.month'), share: quota ? share(month, quota) : null, text: quota ? pair(month, quota) : bytes(month) },
+  ]
+})
+const about = computed(() => {
+  const f = node.value?.facts
+  if (!f) return []
+  return [
+    [t('use.addresses'), f.addresses.join(', ')],
+    [t('form.os'), [f.os, f.kernel].filter(Boolean).join(' · ')],
+    [t('use.processor'), f.cpu_model],
+    [t('use.uptime'), f.uptime_s ? duration(f.uptime_s, locale.value) : ''],
+  ].filter(([, v]) => v) as [string, string][]
+})
+/** "3 % · 210 MB / 1 GB · 2.1 GB" */
+function short(name: string) {
+  const u = node.value?.usage?.[name]
+  return u ? [u.cpu !== null && `CPU ${u.cpu} %`, pair(u.memory, u.memory_limit), u.disk && bytes(u.disk)].filter(Boolean).join(' · ') : ''
+}
 </script>
 
 <template>
@@ -73,17 +105,18 @@ const free = (part: number, whole: number) => (whole ? `${Math.round((part / who
     <template v-if="node?.facts && node.last_seen_at">
       <p class="muted small pad">
         {{ t('node.seen', { at: dateTime(node.last_seen_at, locale), version: node.agent_version ?? '–' }) }} ·
-        {{ node.facts.runtimes.map((r) => `${r.kind === 'lxd' ? 'LXD' : 'Incus'} ${r.version}`).join(', ') || '–' }} ·
-        {{ t('node.free', { memory: free(node.facts.memory_free, node.facts.memory), disk: free(node.facts.disk_free, node.facts.disk) }) }}
+        {{ node.facts.runtimes.map((r) => `${r.kind === 'lxd' ? 'LXD' : 'Incus'} ${r.version}`).join(', ') || '–' }}
       </p>
+      <UseBars class="pad" :items="bars" />
+      <dl class="facts pad"><template v-for="[k, v] in about" :key="k"><dt>{{ k }}</dt><dd>{{ v }}</dd></template></dl>
       <el-alert v-for="gap in node.facts.gaps" :key="gap" class="gap" type="warning" :closable="false" :title="t('node.gap', { gap })" />
       <ul class="items">
         <li v-for="c in node.containers" :key="c.name">
-          <span class="name">{{ c.name }}</span>
+          <router-link class="name" :to="`/servers/${serverId}/containers/${encodeURIComponent(c.name)}`"><strong>{{ c.name }}</strong></router-link>
           <el-button v-if="has(c, 'not_recorded')" link type="primary" size="small" :disabled="busy" @click="takeOver([c.name])">{{ t('node.record') }}</el-button>
           <el-button v-else-if="has(c, 'other_end', 'other_days')" link type="primary" size="small" :disabled="busy" @click="takeOver([c.name])">{{ t('node.useDates') }}</el-button>
           <span class="muted small">
-            {{ c.seen ? [t(`node.run.${c.seen.state}`), c.seen.limits.cpu && `CPU ${c.seen.limits.cpu}`, c.seen.limits.memory, c.seen.limits.disk].filter(Boolean).join(' · ') : '–' }}
+            {{ c.seen ? [t(`node.run.${c.seen.state}`), short(c.name)].filter(Boolean).join(' · ') : '–' }}
           </span>
           <div v-for="d in c.differences" :key="d" class="difference">
             {{ t(`node.differences.${d}`, { at: clock(c.guard?.expires_at ?? null) ?? '–', settings: c.seen?.secrets.join(', ') ?? '' }) }}

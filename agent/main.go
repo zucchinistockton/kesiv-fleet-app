@@ -81,8 +81,14 @@ func run(ctx context.Context, dir string) error {
 	offset := settle + time.Second + time.Duration(rand.Int64N(int64(8*time.Second)))
 	var wait time.Duration
 	var next time.Time
+	var known []container
 	for {
 		r := gather(ctx, findRuntimes())
+		if r.Missed { // measure on with the containers of the last good answer
+			r.Containers = known
+		} else {
+			known = r.Containers
+		}
 		s.collect(r, time.Now())
 		if !time.Now().Before(next) {
 			err := c.report(ctx, r)

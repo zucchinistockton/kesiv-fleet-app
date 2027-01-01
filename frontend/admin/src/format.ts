@@ -60,6 +60,43 @@ export function sshCommand(s: Pick<Server, 'ips' | 'ssh_port' | 'ssh_user'>): st
   return `ssh ${port}${s.ssh_user ?? 'root'}@${ip}`
 }
 
+const UNITS = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+/** "1.4 GB", with 1024 as in the limits of Incus. */
+export function bytes(n: number): string {
+  const power = Math.min(UNITS.length - 1, n > 0 ? Math.floor(Math.log2(n) / 10) : 0)
+  const value = n / 1024 ** power
+  return `${value >= 100 || power === 0 ? Math.round(value) : round(value)}\u00a0${UNITS[power]}`
+}
+
+/** "12 d 4 h": two units are enough. */
+export function duration(seconds: number, locale: string): string {
+  const parts: [number, string][] = [
+    [Math.floor(seconds / 86400), 'day'],
+    [Math.floor(seconds / 3600) % 24, 'hour'],
+    [Math.floor(seconds / 60) % 60, 'minute'],
+  ]
+  const first = parts.findIndex(([n]) => n > 0)
+  return parts
+    .slice(first < 0 ? 2 : first, first < 0 ? 3 : first + 2)
+    .map(([n, unit]) => new Intl.NumberFormat(locale, { style: 'unit', unit, unitDisplay: 'short' }).format(n))
+    .join(' ')
+}
+
+/** "203.0.113.5:20123" and "[2001:db8::1]:22" in two parts; a range stays one port text. */
+export function endpoint(text: string): { host: string; port: string } {
+  const at = text.lastIndexOf(':')
+  return { host: text.slice(0, at).replace(/^\[|\]$/g, ''), port: text.slice(at + 1) }
+}
+
+/** How to log in to a container from outside: the rule that leads to its port 22. */
+export function containerSsh(ports: { protocol: string; listen: string; connect: string }[], ips: string[]): string | null {
+  const rule = ports.find((p) => p.protocol === 'tcp' && endpoint(p.connect).port === '22')
+  if (!rule) return null
+  const { host, port } = endpoint(rule.listen)
+  const address = ['', '0.0.0.0', '::'].includes(host) ? ips[0] : host
+  return address ? `ssh -p ${port} root@${address}` : null
+}
+
 /** Strong random password without look-alikes or characters that need shell quoting. */
 export function randomPassword(length = 28): string {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789-_'

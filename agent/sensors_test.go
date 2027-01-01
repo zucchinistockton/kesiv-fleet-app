@@ -198,10 +198,16 @@ func TestCountersBecomeSamples(t *testing.T) {
 	start := time.Now().Truncate(time.Minute).Add(20 * time.Second)
 	w := newWatcher()
 	s := newSampler(w, start)
+	var now taken
 	collect := func(after time.Duration) []sample {
-		c1 := container{Name: "c1", State: "running", cards: []string{"veth1"}, Addresses: []string{"10.0.0.5"}}
+		c1 := container{Name: "c1", State: "running", cards: []string{"veth1"}, Addresses: []string{"10.0.0.5"},
+			now: taken{Disk: 7, Processes: 9}}
 		r := &report{Containers: []container{c1, {Name: "off", State: "stopped"}}}
 		s.collect(r, start.Add(after))
+		if _, known := r.Usage["off"]; known {
+			t.Error("a stopped container uses nothing")
+		}
+		now = r.Usage["c1"]
 		return r.Samples["c1"]
 	}
 	set(1_000_000, 1000, 10, 1)
@@ -214,7 +220,15 @@ func TestCountersBecomeSamples(t *testing.T) {
 	if len(got) != 1 || *got[0].CPU != 50 || *got[0].Memory != 30 || got[0].Tx != 4000 || got[0].Rx != 0 || got[0].TxPackets != 60 || got[0].OOMKills != 1 || got[0].SMTP != 1 {
 		t.Fatalf("%+v", got)
 	}
-	if again := collect(time.Minute + 5*time.Second); len(again) != 1 {
+	check := func(when string) {
+		if now.CPU == nil || *now.CPU != 50 || now.Cores != 1 || now.Memory != 300 || now.MemoryLimit != 1000 || now.Tx != 5000 || now.Disk != 7 || now.Processes != 9 || now.Connections != 1 {
+			t.Errorf("%s: %+v", when, now)
+		}
+	}
+	check("after a minute")
+	again := collect(time.Minute + 5*time.Second)
+	check("within the same minute")
+	if len(again) != 1 {
 		t.Errorf("one minute gave two samples: %+v", again)
 	}
 	set(3_000_000, 700, 7, 0) // the container was started again
@@ -295,8 +309,8 @@ func TestRealScan(t *testing.T) {
 	if hosts < 75 || failed != hosts {
 		t.Errorf("%d hosts, %d failed", hosts, failed)
 	}
-	n, memory := measure(find(r.Containers, name), time.Now())
-	if n.cpu == 0 || n.tx == 0 || memory == nil || cores(name) == 0 {
+	n, memory, limit := measure(find(r.Containers, name), time.Now())
+	if n.cpu == 0 || n.tx == 0 || memory == 0 || limit == 0 || cores(name) == 0 {
 		t.Errorf("counters %+v, memory %v, cores %v", n, memory, cores(name))
 	}
 }
