@@ -1,22 +1,64 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, watch } from 'vue'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { api } from '../api'
 import AuditChanges from '../components/AuditChanges.vue'
 import DueText from '../components/DueText.vue'
+import InstanceActions from '../components/InstanceActions.vue'
 import LoadGate from '../components/LoadGate.vue'
+import PortRules from '../components/PortRules.vue'
 import UseBars from '../components/UseBars.vue'
-import { bytes, clock, containerSsh, dateTime, duration, endpoint } from '../format'
+import { bytes, clock, containerSsh, dateTime, duration } from '../format'
 import { locale } from '../i18n'
-import type { Instance, Traffic } from '../types'
-import { copy, useLoad } from '../ui'
+import type { Instance, Order, Traffic } from '../types'
+import { copy, toast, useAction, useLoad } from '../ui'
 
 /** Everything about one container: what it is, what it takes, how to reach it, until when. */
 const props = defineProps<{ id: string; name: string }>()
 const { t } = useI18n()
 const { data: c, failed, reload } = useLoad(() => api.get<Instance>(`/servers/${props.id}/instances/${encodeURIComponent(props.name)}`))
 watch(() => [props.id, props.name], reload)
-const timer = setInterval(() => !document.hidden && reload(), 30_000)
+
+// ---- orders: send one, then look often until the server has answered
+const { busy: sending, run } = useAction()
+const mine = ref('')
+const isOpen = (o: Order) => o.state === 'waiting' || o.state === 'sent'
+const waiting = computed(() => c.value?.orders.some(isOpen) ?? false)
+const busy = computed(() => sending.value || waiting.value)
+const managed = computed(() => c.value?.seen?.managed === true)
+const allow = computed(() => `kesiv-agent manage ${props.name}`)
+const path = computed(() => `/servers/${props.id}/instances/${encodeURIComponent(props.name)}`)
+const order = (body: Record<string, unknown>, done?: () => void) =>
+  run(async () => {
+    mine.value = (await api.post<{ id: string }>(`${path.value}/orders`, body)).id
+    done?.()
+    await reload()
+  })
+const plan = (name: string, done: () => void) =>
+  run(async () => {
+    await api.post(`${path.value}/deletion`, { name })
+    done()
+    await reload()
+  })
+const undo = () =>
+  run(async () => {
+    await api.delete(`${path.value}/deletion`)
+    toast(t('actions.undone'))
+    await reload()
+  })
+watch(c, (now) => {
+  const o = now?.orders.find((x) => x.id === mine.value)
+  if (!o || isOpen(o)) return
+  mine.value = ''
+  if (o.state === 'done') toast(t('actions.ok', { what: t(`actions.did.${o.action}`) }))
+  else ElMessage({ type: 'error', message: o.error ?? t(`actions.state.${o.state}`), duration: 9000, showClose: true })
+  setTimeout(reload, 2500) // the report that shows the change comes a moment after the answer
+})
+let turns = 0
+const timer = setInterval(() => {
+  turns++
+  if (!document.hidden && (waiting.value || turns % 15 === 0)) void reload()
+}, 2000)
 onBeforeUnmount(() => clearInterval(timer))
 
 const ssh = computed(() => (c.value?.seen ? containerSsh(c.value.seen.ports, c.value.server.ips) : null))
@@ -52,7 +94,6 @@ const about = computed(() => {
     [t('instance.speed'), (s.limits.ingress || s.limits.egress) && `${limit(s.limits.ingress)} / ${limit(s.limits.egress)}`],
   ].filter(([, v]) => v) as [string, string][]
 })
-const ports = computed(() => (c.value?.seen?.ports ?? []).map((p) => ({ ...p, outside: endpoint(p.listen), inside: endpoint(p.connect) })))
 </script>
 
 <template>
@@ -66,7 +107,15 @@ const ports = computed(() => (c.value?.seen?.ports ?? []).map((p) => ({ ...p, ou
             <span v-if="c.node?.last_seen_at" class="muted small">{{ t(`node.states.${c.node.state}`) }} · {{ dateTime(c.node.last_seen_at, locale) }}</span>
           </div>
         </div>
+        <InstanceActions v-if="managed" :c="c" :busy="busy" @order="order" @remove="plan" />
       </div>
+      <el-alert v-if="c.delete_at" type="error" :closable="false">
+        <template #title>{{ t('actions.planned', { at: dateTime(c.delete_at, locale) }) }} <el-button size="small" :loading="sending" @click="undo">{{ t('actions.undo') }}</el-button></template>
+      </el-alert>
+      <el-alert v-if="c.seen && !managed && c.seen.runtime === 'incus'" type="info" :closable="false">
+        <template #title>{{ t('actions.notManaged') }} <code class="mono">{{ allow }}</code> <el-button size="small" @click="copy(allow)">{{ t('common.copy') }}</el-button></template>
+      </el-alert>
+      <el-alert v-else-if="c.seen?.runtime === 'lxd'" type="info" :closable="false" :title="t('actions.lxd')" />
       <el-alert v-if="!c.node" type="info" :closable="false" :title="t('instance.unwatched')" />
       <el-alert v-else-if="!c.seen && c.node.last_seen_at" type="warning" :closable="false" :title="t('instance.gone')" />
       <el-alert v-for="d in c.differences.filter((x) => x !== 'not_there')" :key="d" type="warning" :closable="false"
@@ -80,16 +129,7 @@ const ports = computed(() => (c.value?.seen?.ports ?? []).map((p) => ({ ...p, ou
             <p v-else class="empty">{{ t('use.none') }}</p>
           </section>
 
-          <section v-if="c.seen" class="panel">
-            <header><h2>{{ t('instance.ports') }}</h2></header>
-            <p v-if="!ports.length" class="empty">{{ t('instance.noPorts') }}</p>
-            <el-table v-else :data="ports" size="small" max-height="460">
-              <el-table-column :label="t('instance.protocol')" width="100"><template #default="{ row }">{{ row.protocol.toUpperCase() }}</template></el-table-column>
-              <el-table-column :label="t('instance.external')" min-width="120"><template #default="{ row }"><span class="num">{{ row.outside.port }}</span></template></el-table-column>
-              <el-table-column :label="t('instance.internal')" min-width="120"><template #default="{ row }"><span class="num">{{ row.inside.port }}</span></template></el-table-column>
-              <el-table-column :label="t('instance.address')" min-width="140"><template #default="{ row }"><span class="mono small">{{ row.outside.host }}</span></template></el-table-column>
-            </el-table>
-          </section>
+          <PortRules v-if="c.seen" :ports="c.seen.ports" :editable="managed" :busy="busy" @change="(x, done) => order({ action: 'ports', ...x }, done)" />
         </div>
 
         <div class="col">
@@ -124,6 +164,16 @@ const ports = computed(() => (c.value?.seen?.ports ?? []).map((p) => ({ ...p, ou
             </ul>
           </section>
 
+          <section v-if="c.orders.length" class="panel">
+            <header><h2>{{ t('actions.recent') }}</h2></header>
+            <ul class="items">
+              <li v-for="o in c.orders.slice(0, 8)" :key="o.id">
+                <strong>{{ t(`actions.did.${o.action}`) }}</strong> <span class="muted small">{{ t(`actions.state.${o.state}`) }} · {{ dateTime(o.created_at, locale) }}</span>
+                <div v-if="o.error" class="small error">{{ o.error }}</div>
+              </li>
+            </ul>
+          </section>
+
           <section v-if="c.events.length" class="panel">
             <header><h2>{{ t('instance.history') }}</h2></header>
             <ul class="items">
@@ -146,5 +196,6 @@ const ports = computed(() => (c.value?.seen?.ports ?? []).map((p) => ({ ...p, ou
 .ssh code { flex: 1; }
 .ssh .el-button { height: auto; }
 .facts.body { padding: 16px; }
+.error { color: var(--critical); }
 @media (max-width: 1000px) { .columns { grid-template-columns: minmax(0, 1fr); } }
 </style>

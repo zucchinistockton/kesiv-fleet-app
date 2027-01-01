@@ -229,3 +229,22 @@ def silent_message(rows: list[dict[str, Any]], language: str, tz: str) -> str:
         since = t["silent_since"].format(at=clock(in_zone(r["at"], tz)))
         lines.append(f"\n<b>{html.escape(r['server'])}</b>\n{since}")
     return "\n".join(lines)[:4000]
+
+
+DELETION = {
+    "planned": {
+        "en": "was stopped and will be deleted in 24 hours. Undo it on its page in the console.",
+        "zh-CN": "已停止，将在 24 小时后删除。可在控制台的容器页面撤销。",
+    },
+    "done": {"en": "has been deleted.", "zh-CN": "已删除。"},
+    "failed": {
+        "en": "could not be deleted. It stays as it is; its page in the console says why.",
+        "zh-CN": "删除失败，保持原样。原因见控制台的容器页面。",
+    },
+}
+
+
+def deletion(server: str, name: str, step: str) -> dict[str, str]:
+    """The message for one step, in both languages."""
+    who = f"🗑 <b>{html.escape(server)} / {html.escape(name)}</b>"
+    return {language: f"{who}\n{text}" for language, text in DELETION[step].items()}

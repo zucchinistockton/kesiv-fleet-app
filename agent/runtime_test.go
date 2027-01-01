@@ -19,17 +19,20 @@ import (
 const twoContainers = `[
  {"name":"c2","type":"container","status":"Stopped","created_at":"2026-12-01T10:00:00Z",
   "expanded_config":{"limits.memory":"512MiB","boot.autostart":"false"},
-  "expanded_devices":{"root":{"type":"disk","path":"/","pool":"default"}}},
+  "expanded_devices":{"root":{"type":"disk","path":"/","pool":"default"},"web":{"type":"proxy","listen":"tcp:203.0.113.5:20300","connect":"tcp:10.0.3.6:80"}}},
  {"name":"c1","type":"container","status":"Running","created_at":"2026-12-01T10:00:00Z",
   "expanded_config":{"limits.cpu":"2","limits.cpu.allowance":"50%","limits.memory":"1GiB","limits.processes":"500",
     "boot.autostart":"true","image.description":"Debian trixie","user.vps-lxc.password":"HUNTER2-VALUE","user.note":"mine"},
   "expanded_devices":{
     "root":{"type":"disk","path":"/","pool":"default","size":"20GiB"},
-    "eth0":{"type":"nic","network":"lxdbr0","limits.egress":"100Mbit"},
+    "eth0":{"type":"nic","network":"lxdbr0","limits.egress":"100Mbit","ipv4.address":"10.0.3.5"},
     "ssh":{"type":"proxy","listen":"tcp:203.0.113.5:20123","connect":"tcp:0.0.0.0:22","nat":"true"},
     "hy2":{"type":"proxy","listen":"udp:0.0.0.0:30000-30019","connect":"udp:127.0.0.1:30000-30019"}},
   "state":{"network":{"lo":{"addresses":[{"address":"127.0.0.1","scope":"local"}]},
     "eth0":{"addresses":[{"address":"10.0.3.5","scope":"global"},{"address":"fe80::1","scope":"link"}]}}}}]`
+
+// What a test wants to see of a change; the fake runtime does not change anything.
+var onWrite func(*http.Request)
 
 // fakeRuntime answers like Incus and remembers how it was asked.
 func fakeRuntime(t *testing.T, kind string) (driver, *[]string) {
@@ -48,6 +51,27 @@ func fakeRuntime(t *testing.T, kind string) (driver, *[]string) {
 		answer(w, `{"environment":{"server_version":"6.0.4"}}`)
 	})
 	mux.HandleFunc("/1.0/instances", func(w http.ResponseWriter, r *http.Request) { answer(w, twoContainers) })
+	mux.HandleFunc("/1.0/instances/c1", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPut {
+			onWrite(r)
+			answer(w, "{}")
+			return
+		}
+		var all []map[string]any
+		_ = json.Unmarshal([]byte(twoContainers), &all)
+		c := all[1]
+		c["config"] = c["expanded_config"]
+		devices := map[string]any{}
+		for name, d := range c["expanded_devices"].(map[string]any) {
+			if name == "ssh" || name == "hy2" {
+				devices[name] = d
+			}
+		}
+		c["devices"] = devices
+		text, _ := json.Marshal(c)
+		w.Header().Set("ETag", "v1")
+		answer(w, string(text))
+	})
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		methods = append(methods, r.Method)
 		mux.ServeHTTP(w, r)
@@ -58,7 +82,7 @@ func fakeRuntime(t *testing.T, kind string) (driver, *[]string) {
 	return newLXC(kind, socket), &methods
 }
 
-func TestDriverReadsAndOnlyReads(t *testing.T) {
+func TestReadingChangesNothing(t *testing.T) {
 	for _, kind := range []string{"incus", "lxd"} {
 		d, methods := fakeRuntime(t, kind)
 		checkDriver(t, d, kind)
@@ -73,7 +97,7 @@ func TestDriverReadsAndOnlyReads(t *testing.T) {
 		if want := (limits{"2 50%", "1GiB", "20GiB", "500", "", "100Mbit"}); c.Limits != want {
 			t.Errorf("limits %+v, want %+v", c.Limits, want)
 		}
-		if want := (portRule{"tcp", "203.0.113.5:20123", "0.0.0.0:22", true}); c.Ports[0] != want {
+		if want := (portRule{"tcp", "203.0.113.5:20123", "0.0.0.0:22", true, ""}); c.Ports[0] != want {
 			t.Errorf("port %+v, want %+v", c.Ports[0], want)
 		}
 		if !slices.Equal(c.Secrets, []string{"user.vps-lxc.password"}) {
@@ -94,8 +118,8 @@ func checkDriver(t *testing.T, d driver, kind string) {
 	if err != nil || f.Kind != kind || f.Version == "" {
 		t.Fatalf("facts: %+v, %v", f, err)
 	}
-	if f.Changes {
-		t.Error("this version must not claim that it can change anything")
+	if f.Changes != (kind == "incus") {
+		t.Error("only containers of Incus can be changed")
 	}
 	found, err := d.list(context.Background())
 	if err != nil {

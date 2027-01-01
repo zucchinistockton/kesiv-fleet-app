@@ -34,12 +34,20 @@ from app.core.config import Settings
 from app.core.dates import in_zone
 from app.core.db import make_engine, make_sessionmaker
 from app.core.errors import Forbidden, NotFound, Unauthorized, install_error_handlers
-from app.models import CertificateRequest, Container, Node, NodeEnrolment, ServerDay
+from app.models import (
+    CertificateRequest,
+    Container,
+    ContainerOrder,
+    Node,
+    NodeEnrolment,
+    ServerDay,
+)
 from app.modules import abuse, prefs
 from app.modules.abuse_rules import Address, Count, Percent, Sample, Strict
 
 log = logging.getLogger("app.agents")
 MAX_BODY = 2 * 1024 * 1024
+HOLD_S = 20  # the agent waits 30 seconds for an answer
 
 Short = Annotated[str, StringConstraints(max_length=200)]
 Csr = Annotated[str, StringConstraints(max_length=4000)]
@@ -82,6 +90,7 @@ class PortRule(Strict):
     listen: Short = ""
     connect: Short = ""
     nat: bool = False
+    note: Short = ""
 
 
 class SeenLimits(Strict):
@@ -108,6 +117,8 @@ class Seen(Strict):
     ports: Annotated[list[PortRule], Field(max_length=300, default_factory=list)]
     # Names of settings that look like a password in plain text; never their values.
     secrets: Annotated[list[Short], Field(max_length=20, default_factory=list)]
+    # Root on the server allows the console to change it.
+    managed: bool = False
 
 
 class Use(Strict):
@@ -146,6 +157,16 @@ class ReportIn(Strict):
     samples: Annotated[dict[Short, Annotated[list[Sample], Field(max_length=60)]],
                        Field(max_length=500, default_factory=dict)]  # fmt: skip
     usage: Annotated[dict[Short, Use], Field(max_length=500, default_factory=dict)]
+
+
+class Result(Strict):
+    id: uuid.UUID
+    ok: bool
+    error: Short = ""
+
+
+class OrdersIn(Strict):
+    results: Annotated[list[Result], Field(max_length=50)]
 
 
 class EnrolIn(Strict):
@@ -316,6 +337,40 @@ def create_listener(
         await db.commit()
         unknown = sorted(body.samples.keys() - {b.name for b in boxes})
         return {"time": now.isoformat(), "unknown": unknown}
+
+    @app.post("/agent/v1/orders")
+    async def orders(body: OrdersIn, node: Caller, db: DB) -> dict[str, Any]:
+        """Take the results, then hold the line until there is an order for this server."""
+        mine, known = ContainerOrder, {r.id: r for r in body.results}
+        stmt = select(mine).where(
+            mine.id.in_(known), mine.node_id == node.id, mine.state.in_(("sent", "unknown"))
+        )
+        for o in await db.scalars(stmt.with_for_update()):
+            r = known[o.id]
+            o.state, o.error = ("done", None) if r.ok else ("failed", r.error or "failed")
+            o.finished_at = dt.datetime.now(dt.UTC)
+        ident = node.id
+        await db.commit()
+        for _ in range(HOLD_S):
+            now = dt.datetime.now(dt.UTC)
+            stmt = (
+                select(mine)
+                .join(Node, Node.id == mine.node_id)
+                .where(mine.node_id == ident, mine.state == "waiting", mine.until > now)
+                .where(Node.revoked_at.is_(None))
+                .order_by(mine.created_at)
+                .limit(5)
+            )
+            # Each order is handed out once. If it gets lost, the owner is asked, not the server.
+            found = (await db.scalars(stmt.with_for_update(of=mine, skip_locked=True))).all()
+            for o in found:
+                o.state, o.sent_at = "sent", now
+            answer = [{"order": o.text, "signature": o.signature} for o in found]
+            await db.commit()
+            if answer:
+                return {"orders": answer}
+            await asyncio.sleep(1)
+        return {"orders": []}
 
     return app
 

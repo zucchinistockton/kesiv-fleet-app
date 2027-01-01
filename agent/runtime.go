@@ -15,7 +15,7 @@ import (
 )
 
 // A driver reads one container runtime. The rest of the agent does not know which one it is.
-// Methods that change something come with issue 15; this interface has none.
+// What changes something is in change.go, and reached only through a signed order.
 type driver interface {
 	facts(ctx context.Context) (runtimeFacts, error)
 	list(ctx context.Context) ([]container, error)
@@ -32,6 +32,7 @@ type portRule struct {
 	Listen   string `json:"listen"`
 	Connect  string `json:"connect"`
 	NAT      bool   `json:"nat"`
+	Note     string `json:"note"`
 }
 
 type limits struct {
@@ -55,6 +56,7 @@ type container struct {
 	Limits    limits     `json:"limits"`
 	Ports     []portRule `json:"ports"`
 	Secrets   []string   `json:"secrets"`
+	Managed   bool       `json:"managed"` // may the console change it?
 
 	// For measuring; not sent.
 	cards    []string // the host's end of its network cards
@@ -107,15 +109,21 @@ func newLXC(kind, socket string) *lxc {
 	}}
 }
 
-// get is the only way to the runtime, and it can only ask.
+// get only asks.
 func (l *lxc) get(ctx context.Context, path string, into any) error {
+	_, err := l.getTagged(ctx, path, into)
+	return err
+}
+
+// getTagged also returns the version of what it read, for a change that must not overwrite another.
+func (l *lxc) getTagged(ctx context.Context, path string, into any) (string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+l.kind+path, nil)
 	if err != nil {
-		return err
+		return "", err
 	}
 	res, err := l.http.Do(req)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer res.Body.Close()
 	var envelope struct {
@@ -123,12 +131,12 @@ func (l *lxc) get(ctx context.Context, path string, into any) error {
 		Error    string          `json:"error"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 64<<20)).Decode(&envelope); err != nil {
-		return err
+		return "", err
 	}
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s: %s", path, envelope.Error)
+		return "", fmt.Errorf("%s: %s", path, envelope.Error)
 	}
-	return json.Unmarshal(envelope.Metadata, into)
+	return res.Header.Get("ETag"), json.Unmarshal(envelope.Metadata, into)
 }
 
 func (l *lxc) facts(ctx context.Context) (runtimeFacts, error) {
@@ -138,7 +146,7 @@ func (l *lxc) facts(ctx context.Context) (runtimeFacts, error) {
 		} `json:"environment"`
 	}
 	err := l.get(ctx, "/1.0", &server)
-	return runtimeFacts{Kind: l.kind, Version: server.Environment.ServerVersion}, err
+	return runtimeFacts{Kind: l.kind, Version: server.Environment.ServerVersion, Changes: l.kind == "incus"}, err
 }
 
 type device map[string]string
@@ -236,7 +244,7 @@ func (l *lxc) describe(i instance) container {
 			protocol, listen, _ := strings.Cut(d["listen"], ":")
 			_, connect, _ := strings.Cut(d["connect"], ":")
 			if len(c.Ports) < 300 {
-				c.Ports = append(c.Ports, portRule{protocol, short(listen), short(connect), d["nat"] == "true"})
+				c.Ports = append(c.Ports, portRule{protocol, short(listen), short(connect), d["nat"] == "true", short(d["user.note"])})
 			}
 		}
 	}

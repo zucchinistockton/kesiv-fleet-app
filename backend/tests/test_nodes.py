@@ -242,7 +242,9 @@ async def test_the_listener_has_few_rights_in_the_database(res, owner, database)
                     "UPDATE certificate_requests SET certificate = 'x'",
                     "INSERT INTO nodes (id) VALUES (gen_random_uuid())",
                     "DELETE FROM abuse_cases", "UPDATE settings SET value = '{}'",
-                    "SELECT * FROM audit_log"):  # fmt: skip
+                    "SELECT * FROM audit_log", "UPDATE container_orders SET text = 'x'",
+                    "DELETE FROM container_orders",
+                    "INSERT INTO container_orders (id) VALUES (gen_random_uuid())"):  # fmt: skip
             with pytest.raises(asyncpg.InsufficientPrivilegeError):
                 await c.execute(sql)
 

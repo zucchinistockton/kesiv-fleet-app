@@ -1,6 +1,11 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestTheServerItself(t *testing.T) {
 	routes := "Iface\tDestination\tGateway\tFlags\tRefCnt\tUse\tMetric\tMask\n" +
@@ -19,5 +24,19 @@ func TestTheServerItself(t *testing.T) {
 	f := hostFacts()
 	if f.Memory == 0 || f.Card != "" && len(f.Addresses) == 0 {
 		t.Errorf("%+v", f)
+	}
+}
+
+func TestAFileWithTwoNamesCountsOnce(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a"), make([]byte, 1<<20), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	one := folderSize(context.Background(), dir)
+	if err := os.Link(filepath.Join(dir, "a"), filepath.Join(dir, "b")); err != nil {
+		t.Fatal(err)
+	}
+	if two := folderSize(context.Background(), dir); one < 1<<20 || two != one {
+		t.Errorf("%d, then %d", one, two)
 	}
 }

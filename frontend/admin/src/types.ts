@@ -284,6 +284,22 @@ export interface PortRule {
   listen: string
   connect: string
   nat: boolean
+  note?: string
+}
+export interface NewPort {
+  protocol: 'tcp' | 'udp'
+  external: string
+  internal: string
+  note: string
+}
+export type OrderAction = 'start' | 'stop' | 'restart' | 'kill' | 'ports' | 'limits' | 'key' | 'delete'
+export interface Order {
+  id: string
+  action: OrderAction
+  state: 'waiting' | 'sent' | 'done' | 'failed' | 'expired' | 'unknown'
+  error: string | null
+  actor: string
+  created_at: string
 }
 export interface Seen {
   runtime: 'incus' | 'lxd'
@@ -296,6 +312,8 @@ export interface Seen {
   limits: { cpu: string; memory: string; disk: string; processes: string; ingress: string; egress: string }
   ports: PortRule[]
   secrets: string[]
+  /** Root on the server lets the console change it. */
+  managed?: boolean
 }
 /** One container with everything that is known about it. */
 export interface Instance {
@@ -309,6 +327,8 @@ export interface Instance {
   agrees_since: string | null
   usage: Use | null
   traffic: { day: Traffic; week: Traffic } | null
+  orders: Order[]
+  delete_at: string | null
   cases: Pick<AbuseCase, 'id' | 'rule' | 'level' | 'state' | 'last_seen_at'>[]
   events: { id: string; kind: 'created' | 'renewed' | 'modified' | 'deleted'; at: string; before: Record<string, unknown> | null; after: Record<string, unknown> | null; actor: string }[]
 }

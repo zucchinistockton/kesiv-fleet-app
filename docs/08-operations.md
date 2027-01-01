@@ -90,7 +90,7 @@ It builds the checked-out commit in a throwaway container (about two minutes) an
 - **Limits:** 768 MiB memory, 2 CPUs, 400 processes (`FLEET_MEMORY` and `FLEET_CPU` at the first install).
 
 ## Servers report what runs on them
-The agent `kesiv-agent` reads the containers of one server over the local Incus or LXD socket and reports them once a minute. It changes nothing, opens no port, and sends no value of a setting that looks like a password, only its name. The console shows it next to what is on record, on the page of the server.
+The agent `kesiv-agent` reads the containers of one server over the local Incus or LXD socket and reports them once a minute. It opens no port, changes only containers that root has named (see below), and sends no value of a setting that looks like a password, only its name. The console shows it next to what is on record, on the page of the server.
 
 The port that agents dial is **closed** after the installation. Opening it makes one port of the host reachable from the internet, so it is the owner's decision:
 
@@ -107,6 +107,20 @@ Inside the container a filter lets in only the recorded addresses of servers tha
 - **Remove:** `kesiv-agent remove` on the server.
 - **Cut off** one server on its page, or all at once if something is wrong: `fleetctl cut-off`. It counts from the next request; containers keep running.
 - A server that says nothing for 3 minutes gives one Telegram message, not one a minute.
+
+## Change containers from the console
+The console shows every container of a connected server, but changes none until root on that server allows it, one container at a time (Incus only):
+
+```
+kesiv-agent manage web-1      # from now on the console may change web-1
+kesiv-agent unmanage web-1    # take it back; an order on its way is refused
+```
+
+- **One manager only.** `manage` refuses a container that `vps-lxc-lifecycle` still ends by itself. Take it out there first.
+- **What is possible:** start, stop, restart, stop by force, ports, CPU and memory, a public SSH key for root, delete. Each asks for the second factor and is in the audit log. There is no way to run a command in a container; log in with SSH.
+- **Ports:** a new rule follows the rules the container already has (the same address of the server, NAT or not). A port that the server or another container uses is refused. Rules made here are devices named `kf-…`.
+- **Delete:** stops the container at once, waits 24 hours and then removes it with its files. Until then it can be undone on its page. Telegram tells every step. At most three an hour.
+- **No answer:** an order that the server does not fetch within ten minutes expires and is not carried out later. An order that was fetched but not answered is shown as "no answer": look at the state of the container before you repeat it.
 
 ## Files
 | Path in the container | Content |

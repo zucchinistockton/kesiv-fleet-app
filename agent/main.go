@@ -1,7 +1,7 @@
 // Command kesiv-agent reports what runs on one server to the Kesiv Fleet controller.
 //
-// It dials out and opens no port. It only reads: there is no code in it that changes a container,
-// the runtime or the host. Standard library only.
+// It dials out and opens no port. It reads. It changes only containers that root on the server has
+// named with "manage", and only when the console has signed the order. Standard library only.
 package main
 
 import (
@@ -24,6 +24,8 @@ const usage = `kesiv-agent install <address:port> <token>   connect this server 
 kesiv-agent enrol <address:port> <token>     connect only
 kesiv-agent run                              report until stopped (used by systemd)
 kesiv-agent look                             print once what would be reported
+kesiv-agent manage <container>               allow the console to change this container
+kesiv-agent unmanage <container>             take that back; a deletion on its way is refused then
 kesiv-agent remove                           stop the service and delete the agent's files
 kesiv-agent version`
 
@@ -53,6 +55,8 @@ func command(args []string) error {
 		return run(ctx, dir)
 	case len(args) == 1 && args[0] == "look":
 		return look(ctx)
+	case len(args) == 2 && (args[0] == "manage" || args[0] == "unmanage"):
+		return manage(ctx, dir, args[1], args[0] == "manage")
 	case len(args) == 1 && args[0] == "remove":
 		return remove(dir)
 	case len(args) == 1 && args[0] == "version":
@@ -77,6 +81,9 @@ func run(ctx context.Context, dir string) error {
 	w := newWatcher()
 	go w.listen(ctx)
 	s := newSampler(w, time.Now())
+	go s.disk.run(ctx)
+	wake := make(chan struct{}, 1)
+	go newExecutor(dir, wake).listen(ctx)
 	// Not all servers in the same second.
 	offset := settle + time.Second + time.Duration(rand.Int64N(int64(8*time.Second)))
 	var wait time.Duration
@@ -88,6 +95,10 @@ func run(ctx context.Context, dir string) error {
 			r.Containers = known
 		} else {
 			known = r.Containers
+		}
+		allowed := managed(dir)
+		for i := range r.Containers {
+			r.Containers[i].Managed = allowed[r.Containers[i].Name] && r.Containers[i].Runtime == "incus"
 		}
 		s.collect(r, time.Now())
 		if !time.Now().Before(next) {
@@ -115,8 +126,11 @@ func run(ctx context.Context, dir string) error {
 			next = time.Now().Add(wait)
 		}
 		now := time.Now()
-		if !sleep(ctx, now.Truncate(time.Minute).Add(time.Minute+offset).Sub(now)) {
+		select {
+		case <-ctx.Done():
 			return nil
+		case <-wake: // an order has changed something
+		case <-time.After(now.Truncate(time.Minute).Add(time.Minute + offset).Sub(now)):
 		}
 	}
 }

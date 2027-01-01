@@ -56,6 +56,9 @@ CONTAINER_EVENT_KINDS = ("created", "renewed", "auto_renewed", "frozen", "unfroz
                          "deleted")  # fmt: skip
 
 
+ORDER_STATES = ("waiting", "sent", "done", "failed", "expired", "unknown")
+
+
 def one_of(column: str, values: tuple[str, ...]) -> CheckConstraint:
     options = ", ".join(f"'{v}'" for v in values)
     return CheckConstraint(f"{column} IN ({options})", name=column)
@@ -267,6 +270,8 @@ class Container(Stamped, Base):
     freeze_days: Mapped[int] = mapped_column(server_default="7")
     auto_destroy: Mapped[bool] = mapped_column(server_default="true")
     notes: Mapped[str | None]
+    # The owner has asked for the deletion on the server; until then it can be undone.
+    delete_at: Mapped[dt.datetime | None]
     # Since when record and server agree without a break. Null: they differ, or nobody looks.
     agrees_since: Mapped[dt.datetime | None]
 
@@ -394,6 +399,30 @@ class Node(Stamped, Base):
     facts: Mapped[dict[str, Any] | None]
     observed: Mapped[dict[str, Any] | None]  # {"containers": [...], "guard": {...}}
     usage: Mapped[dict[str, Any] | None]  # what each running container takes, by name
+
+
+class ContainerOrder(Base):
+    """One change of a container on its server: signed by the console, carried out by the agent."""
+
+    __tablename__ = "container_orders"
+    __table_args__ = (
+        one_of("state", ORDER_STATES),
+        Index("ix_container_orders_node_id_state", "node_id", "state"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True)
+    node_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"))
+    container: Mapped[str]
+    action: Mapped[str]
+    args: Mapped[dict[str, Any]]
+    text: Mapped[str]  # exactly what is signed
+    signature: Mapped[str]
+    state: Mapped[str] = mapped_column(server_default="waiting")
+    error: Mapped[str | None]
+    actor: Mapped[str]
+    created_at: Mapped[dt.datetime] = mapped_column(server_default=func.now())
+    until: Mapped[dt.datetime]
+    sent_at: Mapped[dt.datetime | None]
+    finished_at: Mapped[dt.datetime | None]
 
 
 class ServerDay(Base):

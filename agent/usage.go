@@ -50,9 +50,11 @@ type sample struct {
 	Targets     []targetUse `json:"targets"`
 }
 
+func groupOf(name string) string { return filepath.Join(cgroups, "lxc.payload."+name) }
+
 // measure reads the files of one container on the host's side, where the container cannot write.
 func measure(c container, now time.Time) (n counters, used, limit uint64) {
-	group := filepath.Join(cgroups, "lxc.payload."+c.Name)
+	group := groupOf(c.Name)
 	n = counters{at: now, cpu: number(field(read(filepath.Join(group, "cpu.stat")), "usage_usec ")),
 		oom: number(field(read(filepath.Join(group, "memory.events")), "oom_kill "))}
 	for _, card := range c.cards {
@@ -83,7 +85,7 @@ func memoryOf(group string) (used, limit uint64) {
 
 // cores is what the container may use: its processors, or less if it has a hard allowance.
 func cores(name string) float64 {
-	group := filepath.Join(cgroups, "lxc.payload."+name)
+	group := groupOf(name)
 	n := 0.0
 	for part := range strings.SplitSeq(strings.TrimSpace(read(filepath.Join(group, "cpuset.cpus.effective"))), ",") {
 		first, last, isRange := strings.Cut(part, "-")
@@ -133,6 +135,7 @@ type sampler struct {
 	done    int64 // the newest minute that was handed out
 	waiting map[string][]sample
 	usage   map[string]taken
+	disk    *diskCounter
 	busy    uint64 // processor time of the server
 	all     uint64
 }
@@ -145,7 +148,7 @@ const (
 
 // newSampler starts with the current minute. It is not complete, but a scan in it counts too.
 func newSampler(w *watcher, now time.Time) *sampler {
-	return &sampler{watch: w, last: map[string]counters{}, waiting: map[string][]sample{}, done: now.Unix()/60 - 1}
+	return &sampler{watch: w, last: map[string]counters{}, waiting: map[string][]sample{}, disk: newDiskCounter(), done: now.Unix()/60 - 1}
 }
 
 // collect closes the newest finished minute, if that has not happened yet.
@@ -182,6 +185,9 @@ func (s *sampler) collect(r *report, now time.Time) {
 		running[c.Name] = n
 		one, u := sample{}, c.now
 		u.Cores, u.Memory, u.MemoryLimit, u.Rx, u.Tx = cores(c.Name), used, limit, n.rx, n.tx
+		if u.Disk == 0 {
+			u.Disk = s.disk.of(c.Name)
+		}
 		usage[c.Name] = u
 		if !fresh {
 			continue

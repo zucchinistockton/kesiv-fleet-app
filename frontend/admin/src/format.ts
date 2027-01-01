@@ -1,4 +1,4 @@
-import type { Server } from './types'
+import type { NewPort, Server } from './types'
 
 /** Placeholder of address fields. Not inline: vue-tsc 3.3 loses all types after a "//" in a template. */
 export const URL_HINT = 'https://'
@@ -86,6 +86,24 @@ export function duration(seconds: number, locale: string): string {
 export function endpoint(text: string): { host: string; port: string } {
   const at = text.lastIndexOf(':')
   return { host: text.slice(0, at).replace(/^\[|\]$/g, ''), port: text.slice(at + 1) }
+}
+
+const PORT = /^[1-9]\d{0,4}(-[1-9]\d{0,4})?$/
+/** Many port rules from a text, one per line: "tcp 20080 80 web page", "both 20090 20090", "20100-20109".
+ *  Commas and tabs also separate, so a column from a table can be pasted. */
+export function parsePorts(text: string): { rules: NewPort[]; wrong: string[] } {
+  const rules: NewPort[] = []
+  const wrong: string[] = []
+  for (const line of text.split('\n').map((l) => l.trim()).filter(Boolean)) {
+    const words = line.split(/[\s,;]+/)
+    const given = /^(tcp|udp|both|tcp[+/]udp)$/i.test(words[0]!) ? words.shift()!.toLowerCase() : 'tcp'
+    const external = words.shift() ?? ''
+    const internal = PORT.test(words[0] ?? '') ? words.shift()! : external
+    const tooHigh = [external, internal].some((p) => p.split('-').some((n) => Number(n) > 65535))
+    if (!PORT.test(external) || tooHigh) wrong.push(line)
+    else for (const protocol of given === 'tcp' || given === 'udp' ? [given] as const : (['tcp', 'udp'] as const)) rules.push({ protocol, external, internal, note: words.join(' ').slice(0, 100) })
+  }
+  return { rules, wrong }
 }
 
 /** How to log in to a container from outside: the rule that leads to its port 22. */

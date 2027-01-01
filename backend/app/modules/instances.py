@@ -12,7 +12,7 @@ from sqlalchemy import func, select
 from app.core.deps import DB, Me
 from app.core.errors import NotFound
 from app.models import AbuseCase, Container, ContainerEvent, Node, Server, UsageSample
-from app.modules import nodes, reality
+from app.modules import nodes, orders, reality
 from app.modules.fleet import View, with_children
 
 router = APIRouter(tags=["instances"])
@@ -65,6 +65,8 @@ async def detail(server_id: uuid.UUID, name: str, _: Me, db: DB) -> dict[str, An
             {k: getattr(x, k) for k in ("id", "rule", "level", "state", "last_seen_at")}
             for x in cases
         ],
+        "orders": await orders.recent(db, node, name),
+        "delete_at": c and c.delete_at,
         "events": [
             {k: getattr(e, k) for k in ("id", "kind", "at", "before", "after", "actor")}
             for e in events
